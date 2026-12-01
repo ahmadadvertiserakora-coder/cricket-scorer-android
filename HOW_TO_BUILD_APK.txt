@@ -1,0 +1,18 @@
+APK ONLINE BANANE KA TAREEQA
+
+1. https://github.com par free account banayein/sign in karein.
+2. Top-right + -> New repository.
+3. Repository name: cricket-scorer-android. Public select karein, phir Create repository.
+4. Add file -> Upload files.
+5. Is ZIP ko extract karein. Is folder ke andar ki tamam files/folders upload karein.
+   .github folder bhi zaroor upload karein. Agar hidden ho to file manager mein Show hidden files on karein.
+6. Commit changes.
+7. Actions tab kholein. Left side 'Build Android APK' select karein.
+8. Run workflow -> green Run workflow button dabayein.
+9. Build complete ho to run ko open karein. Neeche Artifacts mein Cricket-Scorer-APK download karein.
+10. Downloaded ZIP extract karein. Andar .apk milegi.
+11. APK phone mein bhejein, tap karein, Install dabayein. Android permission maange to allow karein.
+
+Agar Run workflow nazar na aaye, pehle confirm karein ke .github/workflows/build.yml default branch (main) mein commit hai.
+Build first time kuch minutes le sakta hai. Build fail ho to Actions run ka screenshot bhejein.
+Source syntax-checked hai, lekin Android SDK/NDK build aur real phone testing abhi nahi hui.

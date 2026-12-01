@@ -1,0 +1,496 @@
+import os, json, copy, uuid
+from datetime import datetime
+from kivy.app import App
+from kivy.metrics import dp
+from kivy.core.window import Window
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.label import Label
+from kivy.uix.button import Button
+from kivy.uix.textinput import TextInput
+from kivy.uix.popup import Popup
+from kivy.uix.spinner import Spinner
+from kivy.uix.widget import Widget
+
+try:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
+    PDF_OK = True
+except Exception:
+    PDF_OK = False
+
+BG = (0.06, 0.10, 0.14, 1)
+PANEL = (0.11, 0.17, 0.22, 1)
+GREEN = (0.03, 0.48, 0.37, 1)
+BLUE = (0.12, 0.34, 0.53, 1)
+GOLD = (0.96, 0.78, 0.25, 1)
+WHITE = (0.95, 0.97, 0.99, 1)
+
+class CricketScorerAndroid(App):
+    title = "Cricket Scorer"
+
+    def build(self):
+        Window.clearcolor = BG
+        self.match = None
+        self.data = None
+        self.undo_stack = []
+        self.autosave = os.path.join(self.user_data_dir, "cricket_autosave.json")
+        self.history_file = os.path.join(self.user_data_dir, "cricket_match_history.json")
+        self.root_box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        self.home()
+        return self.root_box
+
+    def label(self, text, size=15, color=WHITE, height=None):
+        w = Label(text=str(text), size_hint_y=None if height else 1,
+                  height=dp(height) if height else None, font_size=dp(size),
+                  color=color, halign="center", valign="middle")
+        w.bind(size=lambda inst, val: setattr(inst, "text_size", (val[0]-dp(8), None)))
+        return w
+
+    def btn(self, text, callback, color=BLUE, height=48):
+        b = Button(text=text, size_hint_y=None, height=dp(height), font_size=dp(15),
+                   bold=True, background_normal="", background_color=color,
+                   color=WHITE)
+        b.bind(on_release=lambda *_: callback())
+        return b
+
+    def field(self, hint, value=""):
+        return TextInput(hint_text=hint, text=str(value), multiline=False,
+                         size_hint_y=None, height=dp(48), font_size=dp(16),
+                         padding=(dp(10), dp(12)), background_color=PANEL,
+                         foreground_color=WHITE, cursor_color=GOLD)
+
+    def reset(self):
+        self.root_box.clear_widgets()
+
+    def scroll_page(self):
+        sc = ScrollView(do_scroll_x=False)
+        body = BoxLayout(orientation="vertical", spacing=dp(8), size_hint_y=None)
+        body.bind(minimum_height=body.setter("height"))
+        sc.add_widget(body)
+        self.root_box.add_widget(sc)
+        return body
+
+    def header(self, body, title="CRICKET SCORER"):
+        body.add_widget(self.label(title, 24, GOLD, 42))
+
+    def home(self):
+        self.reset()
+        body = self.scroll_page()
+        self.header(body)
+        body.add_widget(self.label("Professional Offline Cricket Scoring", 14, WHITE, 30))
+        self.team1 = self.field("Team 1 name", "Team A")
+        self.team2 = self.field("Team 2 name", "Team B")
+        self.overs = self.field("Overs per innings", "10")
+        self.date = self.field("Match date (YYYY-MM-DD)", datetime.now().strftime("%Y-%m-%d"))
+        self.ground = self.field("Ground name")
+        for w in (self.team1, self.team2, self.overs, self.date, self.ground):
+            body.add_widget(w)
+        self.league = Spinner(text="League Match", values=("League Match","Knockout","Quarter Final","Semi Final","Final","Friendly","Practice Match"),
+                              size_hint_y=None, height=dp(48))
+        self.session = Spinner(text="First Time", values=("First Time","Second Time"),
+                               size_hint_y=None, height=dp(48))
+        body.add_widget(self.league); body.add_widget(self.session)
+        body.add_widget(self.btn("START NEW MATCH", self.start_match, GREEN, 56))
+        body.add_widget(self.btn("RESUME SAVED MATCH", self.resume_match))
+        body.add_widget(self.btn("MATCH HISTORY / SEARCH", self.history))
+        body.add_widget(self.label("Offline • Autosave enabled • Two innings", 12, GOLD, 30))
+
+    def popup_message(self, title, msg):
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+        box.add_widget(self.label(msg, 15, WHITE))
+        pop = Popup(title=title, content=box, size_hint=(.9,.45))
+        box.add_widget(self.btn("OK", pop.dismiss, GREEN))
+        pop.open()
+
+    def ask_text(self, title, hint, callback, initial=""):
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+        inp = self.field(hint, initial); box.add_widget(inp)
+        pop = Popup(title=title, content=box, size_hint=(.9,.38))
+        def done(*_):
+            value=inp.text.strip()
+            if value:
+                pop.dismiss(); callback(value)
+        box.add_widget(self.btn("CONTINUE", done, GREEN))
+        box.add_widget(self.btn("CANCEL", pop.dismiss, PANEL))
+        pop.open()
+
+    def ask_choice(self, title, options, callback, allow_new=False):
+        box=BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        sc=ScrollView()
+        items=BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(5))
+        items.bind(minimum_height=items.setter("height"))
+        sc.add_widget(items); box.add_widget(sc)
+        pop=Popup(title=title, content=box, size_hint=(.9,.8))
+        def choose(v):
+            pop.dismiss(); callback(v)
+        for v in options:
+            items.add_widget(self.btn(v, lambda x=v: choose(x), PANEL, 46))
+        if allow_new:
+            items.add_widget(self.btn("+ ADD NEW PLAYER", lambda: choose("__new__"), GREEN))
+        items.add_widget(self.btn("CANCEL", pop.dismiss, PANEL))
+        pop.open()
+
+    def start_match(self):
+        a,b=self.team1.text.strip(),self.team2.text.strip()
+        try: limit=int(self.overs.text)
+        except: limit=0
+        if not a or not b or a.casefold()==b.casefold() or not 1<=limit<=1000:
+            self.popup_message("Match details","Enter two different team names and valid overs (1–1000)."); return
+        try: datetime.strptime(self.date.text.strip(), "%Y-%m-%d")
+        except: self.popup_message("Date","Use YYYY-MM-DD date format."); return
+        if not self.ground.text.strip():
+            self.popup_message("Ground","Enter ground name."); return
+        self.match=dict(match_id=str(uuid.uuid4()), teams=[a,b], limit=limit,
+                        match_date=self.date.text.strip(), ground=self.ground.text.strip(),
+                        league_type=self.league.text, match_session=self.session.text,
+                        innings=1, first_score=None, completed=[], finished=False)
+        self.new_innings(); self.save_auto(); self.select_openers()
+
+    def new_innings(self):
+        self.data=dict(runs=0,wickets=0,balls=0,extras={'WD':0,'NB':0,'B':0,'LB':0},
+                       bats={},bowls={},striker=None,non=None,bowler=None,history=[],
+                       over_charged=0,over_bowler=None,pending='openers',
+                       partnership={'batters':[],'runs':0,'balls':0},partnerships=[],
+                       current_over=[],over_details=[])
+        self.undo_stack=[]
+
+    def select_openers(self):
+        self.ask_text("Opening batter","Enter striker name",lambda s:self._opener(s,"striker"))
+    def _opener(self, name, slot):
+        if name in self.data["bats"]:
+            self.popup_message("Duplicate player","This batter already exists."); return self.select_openers()
+        self.data["bats"][name]=dict(runs=0,balls=0,fours=0,sixes=0,out=False,dismissal="",dismissed_by="")
+        self.data[slot]=name
+        if slot=="striker":
+            self.ask_text("Opening batter","Enter non-striker name",lambda n:self._opener(n,"non"))
+        else:
+            self.data["partnership"]={"batters":[self.data["striker"],self.data["non"]],"runs":0,"balls":0}
+            self.select_bowler()
+
+    def select_bowler(self):
+        names=list(self.data["bowls"])
+        self.ask_choice("Select bowler",names,self._bowler,True)
+    def _bowler(self, name):
+        if name=="__new__":
+            self.ask_text("New bowler","Enter bowler name",self._new_bowler); return
+        if not name: return
+        if self.data.get("over_bowler") and self.data["balls"]%6==0 and name==self.data["over_bowler"]:
+            self.popup_message("Bowling rule","Same bowler cannot bowl consecutive overs."); return self.select_bowler()
+        self.data["bowler"]=name; self.data["over_bowler"]=name; self.data["pending"]=None
+        self.save_auto(); self.score_screen()
+    def _new_bowler(self,name):
+        if name in self.data["bowls"]:
+            self.popup_message("Duplicate","Bowler already exists."); return self.select_bowler()
+        self.data["bowls"][name]=dict(balls=0,runs=0,wickets=0,maidens=0); self._bowler(name)
+
+    def score_screen(self):
+        self.reset()
+        body=self.scroll_page()
+        self.header(body, "CRICKET SCORER")
+        d=self.data; team=self.match["teams"][self.match["innings"]-1]
+        body.add_widget(self.label(f"{team}   {d['runs']}/{d['wickets']}", 30, GOLD, 54))
+        body.add_widget(self.label(f"INNINGS {self.match['innings']}  •  OVERS {d['balls']//6}.{d['balls']%6}/{self.match['limit']}  •  EXTRAS {sum(d['extras'].values())}  •  RR {d['runs']*6/d['balls'] if d['balls'] else 0:.2f}", 13, WHITE, 34))
+        body.add_widget(self.label(f"{self.match['match_date']}  •  {self.match['ground']}  •  {self.match['league_type']}", 12, GOLD, 28))
+        if self.match["innings"]==2 and self.match.get("first_score"):
+            need=max(0,self.match["first_score"]["runs"]+1-d["runs"])
+            left=max(0,self.match["limit"]*6-d["balls"])
+            body.add_widget(self.label(f"TARGET {self.match['first_score']['runs']+1}  •  NEED {need} OFF {left} BALLS", 15, GOLD, 32))
+        body.add_widget(self.label(f"STRIKER: {d['striker']}  ({d['bats'][d['striker']]['runs']}*)", 17, GREEN, 36))
+        body.add_widget(self.label(f"NON-STRIKER: {d['non']}  ({d['bats'][d['non']]['runs']})", 16, BLUE, 34))
+        bw=d.get("bowler")
+        if bw:
+            bs=d["bowls"][bw]
+            body.add_widget(self.label(f"BOWLER: {bw}  •  {bs['balls']//6}.{bs['balls']%6} overs  •  {bs['runs']} runs  •  {bs['wickets']} wickets",14,WHITE,32))
+        body.add_widget(self.btn("BATTERS / BOWLING SCORECARD", self.live_scorecard, PANEL))
+        body.add_widget(self.label("RUNS", 14, GOLD, 28))
+        grid=GridLayout(cols=3, spacing=dp(6), size_hint_y=None, height=dp(150))
+        for n in (0,1,2,3,4,6):
+            grid.add_widget(self.btn(str(n),lambda x=n:self.delivery(x),GREEN if n>=4 else BLUE,68))
+        body.add_widget(grid)
+        body.add_widget(self.label("EXTRAS & WICKETS",14,GOLD,28))
+        for row in [
+            [("WICKET",self.wicket),("WIDE",lambda:self.ask_extra("WD")),("WIDE + BYE",self.wide_bye)],
+            [("NO BALL",lambda:self.ask_extra("NB")),("NB + BYE",lambda:self.no_ball_bye("B")),("NB + LEG BYE",lambda:self.no_ball_bye("LB"))],
+            [("BYE",lambda:self.ask_extra("B")),("LEG BYE",lambda:self.ask_extra("LB")),("SWAP STRIKE",self.swap)]
+        ]:
+            g=GridLayout(cols=3, spacing=dp(5), size_hint_y=None, height=dp(56))
+            for text,fn in row:g.add_widget(self.btn(text,fn,PANEL,52))
+            body.add_widget(g)
+        g=GridLayout(cols=2,spacing=dp(6),size_hint_y=None,height=dp(110))
+        for text,fn in [("UNDO BALL",self.undo),("SELECT BOWLER",self.select_bowler),
+                        ("END INNINGS",self.end_innings),("SAVE + PDF",self.export_pdf),
+                        ("MATCH HISTORY",self.history),("MAIN MENU",self.home)]:
+            g.add_widget(self.btn(text,fn,GREEN if text=="END INNINGS" else PANEL,50))
+        body.add_widget(g)
+        body.add_widget(self.label("CURRENT OVER: "+"  ".join(d.get("current_over",[])),12,GOLD,34))
+        body.add_widget(self.label("PARTNERSHIP: "+str(d.get("partnership",{}).get("runs",0))+" runs / "+str(d.get("partnership",{}).get("balls",0))+" balls",12,WHITE,28))
+
+    def ready(self):
+        d=self.data
+        if self.match["finished"]: return False
+        if self.match["innings"]==2 and self.match.get("first_score") and d["runs"]>self.match["first_score"]["runs"]:
+            self.complete_match(); return False
+        if d["balls"]>=self.match["limit"]*6 or d["wickets"]>=10:
+            self.popup_message("Innings complete","End the innings to continue."); return False
+        if not d["striker"] or not d["non"] or not d["bowler"]:
+            self.popup_message("Players required","Select batters and bowler first."); return False
+        return True
+
+    def delivery(self,n): self.record(n,n,True,n%2==1,"RUN")
+    def ask_extra(self,kind):
+        self.ask_text(kind,"Total runs on this delivery (including extra)",lambda v:self._extra_value(kind,v))
+    def _extra_value(self,kind,value):
+        try: amount=int(value); assert 1<=amount<=20
+        except: self.popup_message("Invalid","Enter a whole number from 1 to 20."); return
+        legal=kind in ("B","LB")
+        self.record(amount,0,legal,(kind in ("B","LB") and amount%2==1),kind)
+    def wide_bye(self):
+        self.ask_text("Wide + Bye","Total runs INCLUDING 1 wide (e.g. 2 = wide + 1 bye)",self._wide_value)
+    def _wide_value(self,value):
+        try: total=int(value); assert 1<=total<=21
+        except: self.popup_message("Invalid","Enter a whole number from 1 to 21."); return
+        self.record(total,0,False,((total-1)%2==1),"WD")
+    def no_ball_bye(self,kind):
+        self.ask_text("No ball + "+kind,"Completed bye/leg-bye runs (0–20)",lambda v:self._nb_value(kind,v))
+    def _nb_value(self,kind,value):
+        try: runs=int(value); assert 0<=runs<=20
+        except: self.popup_message("Invalid","Enter a whole number from 0 to 20."); return
+        self.record(runs+1,0,False,runs%2==1,"NB_"+kind)
+
+    def wicket(self):
+        if not self.ready(): return
+        self.ask_choice("Dismissal type",["Bowled","Caught","LBW","Stumped","Run out","Hit wicket"],self._wicket_reason)
+    def _wicket_reason(self,reason):
+        if not reason:return
+        if reason in ("Caught","Stumped","Run out"):
+            self.ask_text("Fielder (optional)","Fielder name (optional)",lambda f:self._record_wicket(reason,f),initial="")
+        else:self._record_wicket(reason,"")
+    def _record_wicket(self,reason,fielder):
+        self.record(0,0,True,False,"WICKET",True,reason + ((" ("+fielder+")") if fielder else ""))
+
+    def record(self,total,bat_runs=0,legal=True,rotate=False,kind="RUN",wicket=False,dismissal=None):
+        if not self.ready(): return
+        d=self.data
+        self.undo_stack.append(copy.deepcopy(d))
+        batter=d["bats"][d["striker"]]; bowler=d["bowls"][d["bowler"]]
+        d["runs"]+=total; batter["runs"]+=bat_runs; d["partnership"]["runs"]+=total
+        if legal:d["partnership"]["balls"]+=1
+        if legal or kind=="NB" or kind.startswith("NB_"):batter["balls"]+=1
+        if bat_runs==4:batter["fours"]+=1
+        if bat_runs==6:batter["sixes"]+=1
+        if kind in d["extras"]:d["extras"][kind]+=total
+        elif kind.startswith("NB_"):
+            d["extras"]["NB"]+=1; d["extras"][kind.split("_",1)[1]]+=total-1
+        charged=(1 if kind.startswith("NB_") else 0) if kind in ("B","LB") or kind.startswith("NB_") else total
+        bowler["runs"]+=charged; d["over_charged"]+=charged
+        if legal:d["balls"]+=1; bowler["balls"]+=1
+        if wicket:
+            d["wickets"]+=1; batter["out"]=True; batter["dismissal"]=dismissal or "Out"
+            batter["dismissed_by"]="" if str(dismissal).startswith("Run out") else d["bowler"]
+            if not str(dismissal).startswith("Run out"):bowler["wickets"]+=1
+            pair=copy.deepcopy(d["partnership"])
+            if len(pair.get("batters",[]))==2:d["partnerships"].append(pair)
+            d["partnership"]={"batters":[d["non"]] if d["non"] else [],"runs":0,"balls":0}
+            d["striker"]=None
+            self.data["pending"]="batter"
+        elif rotate:d["striker"],d["non"]=d["non"],d["striker"]
+        d["current_over"].append(self.ball_label(kind,total,bat_runs,wicket))
+        if legal and d["balls"]%6==0:
+            if d["over_charged"]==0:bowler["maidens"]+=1
+            d["over_details"].append({"over":d["balls"]//6,"bowler":d["bowler"],"balls":d["current_over"][:],"runs":d["over_charged"]})
+            d["current_over"]=[]; d["over_charged"]=0
+            d["striker"],d["non"]=d["non"],d["striker"]
+            if d["balls"]<self.match["limit"]*6 and d["wickets"]<10:
+                d["pending"]="batter" if wicket else "bowler"; d["bowler"]=None
+        self.save_auto()
+        if self.match["innings"]==2 and d["runs"]>self.match["first_score"]["runs"]:
+            self.complete_match(); return
+        if d["balls"]>=self.match["limit"]*6 or d["wickets"]>=10:
+            self.end_innings(auto=True); return
+        if d.get("pending")=="batter":
+            self.ask_new_batter()
+        elif d.get("pending")=="bowler":
+            self.select_bowler()
+        else:self.score_screen()
+
+    def ball_label(self,kind,total,bat_runs,wicket):
+        if wicket:return "W"
+        if kind=="RUN":return str(bat_runs)
+        if kind=="WD":return "WD+"+str(total-1)
+        if kind=="NB_B":return "NB+B"+str(total-1)
+        if kind=="NB_LB":return "NB+LB"+str(total-1)
+        return kind+str(total)
+
+    def ask_new_batter(self):
+        self.ask_text("New batter","Enter incoming batter name",self._new_batter)
+    def _new_batter(self,name):
+        if name in self.data["bats"]:
+            self.popup_message("Duplicate","This batter already exists."); return self.ask_new_batter()
+        self.data["bats"][name]=dict(runs=0,balls=0,fours=0,sixes=0,out=False,dismissal="",dismissed_by="")
+        self.data["striker"]=name
+        self.data["partnership"]["batters"]=[name,self.data["non"]]
+        self.data["pending"]=None
+        self.save_auto(); self.score_screen()
+
+    def swap(self):
+        self.data["striker"],self.data["non"]=self.data["non"],self.data["striker"]
+        self.save_auto(); self.score_screen()
+    def undo(self):
+        if not self.undo_stack:
+            self.popup_message("Undo","No delivery to undo."); return
+        self.data=self.undo_stack.pop(); self.save_auto(); self.score_screen()
+
+    def live_scorecard(self):
+        d=self.data
+        lines=["BATTING"]
+        for name,s in d["bats"].items():
+            st=s["dismissal"] if s["out"] else "Not out"
+            lines.append(f"{name}: {s['runs']} ({s['balls']})  4s:{s['fours']}  6s:{s['sixes']}  {st}")
+        lines.append("\nBOWLING")
+        for name,s in d["bowls"].items():
+            lines.append(f"{name}: {s['balls']//6}.{s['balls']%6} overs, {s['runs']} runs, {s['wickets']} wickets")
+        lines.append("\nEXTRAS: "+str(d["extras"]))
+        lines.append("\nPARTNERSHIPS")
+        for p in d["partnerships"]:lines.append(f"{' & '.join(p['batters'])}: {p['runs']} ({p['balls']})")
+        lines.append("\nOVER DETAILS")
+        for o in d["over_details"]:lines.append(f"Over {o['over']} ({o['bowler']}): {' '.join(o['balls'])} = {o['runs']}")
+        self.text_popup("Complete scorecard","\n".join(lines))
+
+    def text_popup(self,title,text):
+        box=BoxLayout(orientation="vertical",padding=dp(10),spacing=dp(8))
+        lab=Label(text=text,color=WHITE,halign="left",valign="top",size_hint_y=None,font_size=dp(13))
+        lab.bind(width=lambda inst,w:setattr(inst,"text_size",(w-dp(12),None)),
+                 texture_size=lambda inst,size:setattr(inst,"height",size[1]+dp(20)))
+        sc=ScrollView();sc.add_widget(lab);box.add_widget(sc)
+        pop=Popup(title=title,content=box,size_hint=(.95,.85))
+        box.add_widget(self.btn("CLOSE",pop.dismiss,GREEN));pop.open()
+
+    def end_innings(self,auto=False):
+        if not self.match or not self.data:return
+        if self.match["innings"]==1:
+            self.match["first_score"]=self.snapshot()
+            self.match["completed"]=[self.match["first_score"]]
+            self.match["innings"]=2; self.new_innings(); self.save_auto()
+            self.popup_message("Second innings","First innings complete. Start the second innings.")
+            self.select_openers()
+        else:
+            self.match["completed"]=[self.match["first_score"],self.snapshot()]
+            self.complete_match()
+    def snapshot(self):
+        d=self.data
+        return {k:copy.deepcopy(d[k]) for k in ("runs","wickets","balls","extras","bats","bowls","partnerships","over_details","partnership","current_over")}
+    def complete_match(self):
+        if self.match["finished"]:return
+        self.match["completed"]=[self.match.get("first_score") or self.snapshot(),self.snapshot()]
+        a,b=self.match["completed"]
+        if b["runs"]>a["runs"]:result=f"{self.match['teams'][1]} won by {10-b['wickets']} wickets"
+        elif b["runs"]<a["runs"]:result=f"{self.match['teams'][0]} won by {a['runs']-b['runs']} runs"
+        else:result="Match tied"
+        self.match["result"]=result;self.match["finished"]=True
+        self.archive_match();self.save_auto()
+        self.reset(); body=self.scroll_page(); self.header(body,"MATCH COMPLETED")
+        body.add_widget(self.label(result,22,GOLD,70))
+        body.add_widget(self.btn("VIEW SCORECARD",self.live_scorecard,GREEN))
+        body.add_widget(self.btn("EXPORT PDF",self.export_pdf))
+        body.add_widget(self.btn("NEW MATCH",self.home,PANEL))
+        body.add_widget(self.btn("MATCH HISTORY",self.history,PANEL))
+
+    def save_auto(self):
+        if not self.match or not self.data:return
+        payload={"match":self.match,"data":self.data,"undo_stack":self.undo_stack}
+        try:
+            with open(self.autosave,"w",encoding="utf-8") as f:json.dump(payload,f,ensure_ascii=False)
+        except Exception:pass
+
+    def resume_match(self):
+        try:
+            with open(self.autosave,encoding="utf-8") as f:p=json.load(f)
+            self.match=p["match"];self.data=p["data"];self.undo_stack=p.get("undo_stack",[])
+            if self.match.get("finished"):self.complete_match()
+            elif self.data.get("pending")=="openers":self.select_openers()
+            elif self.data.get("pending")=="bowler":self.select_bowler()
+            elif self.data.get("pending")=="batter":self.ask_new_batter()
+            else:self.score_screen()
+        except Exception:self.popup_message("Resume","No saved match was found.")
+
+    def archive_match(self):
+        records=self.load_history()
+        if not any(x.get("match",{}).get("match_id")==self.match["match_id"] for x in records):
+            records.insert(0,{"match":copy.deepcopy(self.match),"saved_at":datetime.now().isoformat(timespec="seconds")})
+            with open(self.history_file,"w",encoding="utf-8") as f:json.dump(records,f,ensure_ascii=False,indent=2)
+    def load_history(self):
+        try:
+            with open(self.history_file,encoding="utf-8") as f:
+                x=json.load(f);return x if isinstance(x,list) else []
+        except Exception:return []
+    def history(self):
+        records=self.load_history()
+        box=BoxLayout(orientation="vertical",padding=dp(10),spacing=dp(8))
+        search=self.field("Search team, date, ground or result")
+        box.add_widget(search)
+        results=BoxLayout(orientation="vertical",size_hint_y=None,spacing=dp(5))
+        results.bind(minimum_height=results.setter("height"))
+        sc=ScrollView();sc.add_widget(results);box.add_widget(sc)
+        pop=Popup(title="MATCH HISTORY / SEARCH",content=box,size_hint=(.96,.88))
+        def populate(*_):
+            results.clear_widgets()
+            q=search.text.casefold().strip()
+            for rec in records:
+                m=rec.get("match",{}); teams=" vs ".join(m.get("teams",[]))
+                searchable=" ".join([m.get("match_date",""),teams,m.get("ground",""),m.get("result",""),m.get("league_type","")]).casefold()
+                if q and q not in searchable:continue
+                results.add_widget(self.btn(f"{m.get('match_date','')} | {teams}\n{m.get('ground','')} | {m.get('result','In progress')}",
+                    lambda r=rec:self.show_history_record(r),PANEL,64))
+        search.bind(text=populate);populate()
+        box.add_widget(self.btn("CLOSE",pop.dismiss,GREEN))
+        pop.open()
+    def show_history_record(self,rec):
+        m=rec.get("match",{})
+        lines=[f"{' vs '.join(m.get('teams',[]))}",f"Date: {m.get('match_date','')} | Ground: {m.get('ground','')}",f"Result: {m.get('result','In progress')}"]
+        for i,inn in enumerate(m.get("completed",[])):
+            team=m.get("teams",["Team A","Team B"])[i]
+            lines += [f"\nINNINGS {i+1} — {team}: {inn.get('runs',0)}/{inn.get('wickets',0)} ({inn.get('balls',0)//6}.{inn.get('balls',0)%6})"]
+            for name,s in inn.get("bats",{}).items():lines.append(f"{name}: {s.get('runs',0)} ({s.get('balls',0)})")
+            lines.append("Extras: "+str(inn.get("extras",{})))
+            for name,s in inn.get("bowls",{}).items():lines.append(f"{name}: {s.get('balls',0)//6}.{s.get('balls',0)%6} - {s.get('runs',0)} - {s.get('wickets',0)}")
+        self.text_popup("Full match history", "\n".join(lines))
+
+    def export_pdf(self):
+        if not PDF_OK:
+            self.popup_message("PDF unavailable","PDF library is not available in this build.");return
+        try:
+            path=os.path.join(self.user_data_dir, f"Cricket_Scorecard_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf")
+            doc=SimpleDocTemplate(path,pagesize=A4,rightMargin=12*mm,leftMargin=12*mm)
+            styles=getSampleStyleSheet();story=[]
+            story.append(Paragraph("CRICKET SCORER — MATCH SCORECARD",styles["Title"]))
+            story.append(Paragraph(f"Teams: {' vs '.join(self.match['teams'])} | Date: {self.match['match_date']} | Ground: {self.match['ground']}",styles["BodyText"]))
+            story.append(Spacer(1,8))
+            inns=self.match.get("completed",[])
+            if not self.match.get("finished"):
+                cur=self.snapshot()
+                if len(inns)<self.match["innings"]:inns=inns+[cur]
+                else:inns=inns[:-1]+[cur]
+            for idx,inn in enumerate(inns):
+                team=self.match["teams"][idx]
+                story.append(Paragraph(f"INNINGS {idx+1} — {team}: {inn['runs']}/{inn['wickets']} ({inn['balls']//6}.{inn['balls']%6} overs)",styles["Heading2"]))
+                rows=[["Batsman","Runs","Balls","4s","6s","Dismissal"]]
+                for n,s in inn.get("bats",{}).items():rows.append([n,s["runs"],s["balls"],s["fours"],s["sixes"],s.get("dismissal") or "Not out"])
+                t=Table(rows,repeatRows=1);t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1d2d3b")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),.4,colors.grey)]));story.append(t)
+                story.append(Spacer(1,8))
+                rows=[["Bowler","Overs","Runs","Wickets"]]
+                for n,s in inn.get("bowls",{}).items():rows.append([n,f"{s['balls']//6}.{s['balls']%6}",s["runs"],s["wickets"]])
+                t=Table(rows,repeatRows=1);t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1d2d3b")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),.4,colors.grey)]));story.append(t)
+                story.append(Paragraph("Extras: "+str(inn.get("extras",{})),styles["BodyText"]))
+                if idx<len(inns)-1:story.append(PageBreak())
+            if self.match.get("result"):story.append(Paragraph("RESULT: "+self.match["result"],styles["Heading2"]))
+            doc.build(story)
+            self.popup_message("PDF saved",f"Scorecard saved inside app storage:\n{path}")
+        except Exception as e:self.popup_message("PDF error",str(e))
+
+if __name__ == "__main__":
+    CricketScorerAndroid().run()
