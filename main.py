@@ -13,15 +13,58 @@ from kivy.uix.popup import Popup
 from kivy.uix.spinner import Spinner
 from kivy.uix.widget import Widget
 
-try:
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
-    PDF_OK = True
-except Exception:
-    PDF_OK = False
+# PDF export uses a small built-in PDF writer (no external ReportLab download needed).
+def write_simple_pdf(path, lines):
+    """Create a basic multi-page A4 PDF using only Python's standard library."""
+    page_lines = [lines[i:i+48] for i in range(0, len(lines), 48)] or [[]]
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    }
+    page_ids = []
+    next_id = 4
+    for page in page_lines:
+        page_id, content_id = next_id, next_id + 1
+        next_id += 2
+        page_ids.append(page_id)
+        commands = ["BT", "/F1 10 Tf", "50 800 Td", "13 TL"]
+        for line in page:
+            safe = str(line).encode("latin-1", "replace").decode("latin-1")
+            safe = safe.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            commands.extend([f"({safe[:115]}) Tj", "T*"])
+        commands.append("ET")
+        stream = "\n".join(commands).encode("latin-1", "replace")
+        objects[page_id] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
+        ).encode("ascii")
+        objects[content_id] = (
+            f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+            + stream + b"\nendstream"
+        )
+    objects[2] = (
+        "<< /Type /Pages /Kids [" + " ".join(f"{pid} 0 R" for pid in page_ids)
+        + f"] /Count {len(page_ids)} >>"
+    ).encode("ascii")
+    max_id = max(objects)
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0] * (max_id + 1)
+    for obj_id in range(1, max_id + 1):
+        offsets[obj_id] = len(out)
+        out.extend(f"{obj_id} 0 obj\n".encode("ascii"))
+        out.extend(objects[obj_id])
+        out.extend(b"\nendobj\n")
+    xref = len(out)
+    out.extend(f"xref\n0 {max_id+1}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for obj_id in range(1, max_id + 1):
+        out.extend(f"{offsets[obj_id]:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        f"trailer\n<< /Size {max_id+1} /Root 1 0 R >>\n"
+        f"startxref\n{xref}\n%%EOF".encode("ascii")
+    )
+    with open(path, "wb") as pdf_file:
+        pdf_file.write(out)
 
 BG = (0.06, 0.10, 0.14, 1)
 PANEL = (0.11, 0.17, 0.22, 1)
@@ -461,36 +504,43 @@ class CricketScorerAndroid(App):
         self.text_popup("Full match history", "\n".join(lines))
 
     def export_pdf(self):
-        if not PDF_OK:
-            self.popup_message("PDF unavailable","PDF library is not available in this build.");return
         try:
             path=os.path.join(self.user_data_dir, f"Cricket_Scorecard_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf")
-            doc=SimpleDocTemplate(path,pagesize=A4,rightMargin=12*mm,leftMargin=12*mm)
-            styles=getSampleStyleSheet();story=[]
-            story.append(Paragraph("CRICKET SCORER — MATCH SCORECARD",styles["Title"]))
-            story.append(Paragraph(f"Teams: {' vs '.join(self.match['teams'])} | Date: {self.match['match_date']} | Ground: {self.match['ground']}",styles["BodyText"]))
-            story.append(Spacer(1,8))
+            lines = [
+                "CRICKET SCORER - MATCH SCORECARD",
+                f"Teams: {' vs '.join(self.match['teams'])}",
+                f"Date: {self.match['match_date']} | Ground: {self.match['ground']}",
+                f"Match type: {self.match.get('league_type','')}",
+                ""
+            ]
             inns=self.match.get("completed",[])
             if not self.match.get("finished"):
                 cur=self.snapshot()
-                if len(inns)<self.match["innings"]:inns=inns+[cur]
-                else:inns=inns[:-1]+[cur]
+                if len(inns)<self.match["innings"]: inns=inns+[cur]
+                else: inns=inns[:-1]+[cur]
             for idx,inn in enumerate(inns):
                 team=self.match["teams"][idx]
-                story.append(Paragraph(f"INNINGS {idx+1} — {team}: {inn['runs']}/{inn['wickets']} ({inn['balls']//6}.{inn['balls']%6} overs)",styles["Heading2"]))
-                rows=[["Batsman","Runs","Balls","4s","6s","Dismissal"]]
-                for n,s in inn.get("bats",{}).items():rows.append([n,s["runs"],s["balls"],s["fours"],s["sixes"],s.get("dismissal") or "Not out"])
-                t=Table(rows,repeatRows=1);t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1d2d3b")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),.4,colors.grey)]));story.append(t)
-                story.append(Spacer(1,8))
-                rows=[["Bowler","Overs","Runs","Wickets"]]
-                for n,s in inn.get("bowls",{}).items():rows.append([n,f"{s['balls']//6}.{s['balls']%6}",s["runs"],s["wickets"]])
-                t=Table(rows,repeatRows=1);t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1d2d3b")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),.4,colors.grey)]));story.append(t)
-                story.append(Paragraph("Extras: "+str(inn.get("extras",{})),styles["BodyText"]))
-                if idx<len(inns)-1:story.append(PageBreak())
-            if self.match.get("result"):story.append(Paragraph("RESULT: "+self.match["result"],styles["Heading2"]))
-            doc.build(story)
-            self.popup_message("PDF saved",f"Scorecard saved inside app storage:\n{path}")
-        except Exception as e:self.popup_message("PDF error",str(e))
+                lines.append(f"INNINGS {idx+1} - {team}: {inn['runs']}/{inn['wickets']} ({inn['balls']//6}.{inn['balls']%6} overs)")
+                lines += ["", "BATTING: Name | R | B | 4s | 6s | Dismissal"]
+                for n,s in inn.get("bats",{}).items():
+                    lines.append(f"{n} | {s['runs']} | {s['balls']} | {s['fours']} | {s['sixes']} | {s.get('dismissal') or 'Not out'}")
+                lines += ["", "BOWLING: Name | Overs | Runs | Wickets"]
+                for n,s in inn.get("bowls",{}).items():
+                    lines.append(f"{n} | {s['balls']//6}.{s['balls']%6} | {s['runs']} | {s['wickets']}")
+                lines.append("Extras: " + str(inn.get("extras",{})))
+                lines.append("Partnerships:")
+                for p in inn.get("partnerships",[]):
+                    lines.append(f"{' & '.join(p.get('batters',[]))}: {p.get('runs',0)} runs ({p.get('balls',0)} balls)")
+                lines.append("Over details:")
+                for o in inn.get("over_details",[]):
+                    lines.append(f"Over {o.get('over','')} ({o.get('bowler','')}): {' '.join(o.get('balls',[]))} = {o.get('runs',0)}")
+                lines.append("")
+            if self.match.get("result"):
+                lines.append("RESULT: " + self.match["result"])
+            write_simple_pdf(path, lines)
+            self.popup_message("PDF saved", f"Scorecard PDF saved in app storage:\n{path}")
+        except Exception as e:
+            self.popup_message("PDF error", str(e))
 
 if __name__ == "__main__":
     CricketScorerAndroid().run()
