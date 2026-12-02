@@ -1,5 +1,4 @@
-
-name: Build Android APK
+name: Build Cricket Scorer V11 APK
 
 on:
   workflow_dispatch:
@@ -11,10 +10,14 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pip git zip unzip openjdk-17-jdk build-essential autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+          sudo apt-get install -y \
+            python3-pip python3-venv git zip unzip \
+            openjdk-17-jdk build-essential autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 \
+            cmake libffi-dev libssl-dev
 
       - name: Install Buildozer
         run: |
@@ -28,6 +31,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Cricket-Scorer-APK
+          name: Cricket-Scorer-V11-APK
           path: bin/*.apk
           if-no-files-found: error
