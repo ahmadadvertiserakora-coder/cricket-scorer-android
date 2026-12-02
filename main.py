@@ -1,4 +1,4 @@
-import os, json, copy, uuid
+import os, json, copy, uuid, textwrap
 from datetime import datetime
 from kivy.app import App
 from kivy.metrics import dp
@@ -102,11 +102,15 @@ def write_professional_scorecard_pdf(path, match, innings):
         else:
             row("No completed partnerships recorded.")
         section("Over-by-over")
-        if inn.get("over_details"):
-            for over in inn.get("over_details", []):
-                row(f"Over {over.get('over','')}  |  {over.get('bowler','')}  |  {' '.join(over.get('balls',[]))}  |  {over.get('runs',0)} runs")
-        else:
-            row("No completed overs recorded.")
+        has_over_details = bool(inn.get("over_details"))
+        for over in inn.get("over_details", []):
+            row(f"Over {over.get('over','')}  |  {over.get('bowler','')}  |  {' '.join(over.get('balls',[]))}  |  {over.get('runs',0)} runs")
+        partial = inn.get("current_over", [])
+        if partial:
+            has_over_details = True
+            row(f"Over {inn.get('balls',0)//6+1} (IN PROGRESS)  |  {inn.get('bowler') or 'Bowler'}  |  {' '.join(partial)}  |  {inn.get('over_charged',0)} runs so far")
+        if not has_over_details:
+            row("No deliveries recorded yet.")
         y -= 8
 
     ensure(35)
@@ -503,65 +507,84 @@ class CricketScorerAndroid(App):
                 innings.append(current)
             else:
                 innings[-1] = current
+        self.scorecard_popup(innings)
+
+    def scorecard_popup(self, innings):
+        root = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(7))
+        sc = ScrollView(do_scroll_x=False)
+        content = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8), padding=(dp(2), dp(2)))
+        content.bind(minimum_height=content.setter("height"))
 
         teams = self.match.get("teams", ["Team A", "Team B"])
-        lines = [
-            "CRICKET SCORER  |  COMPLETE MATCH SCORECARD",
-            "=" * 42,
-            "MATCH: " + " vs ".join(teams),
-            f"DATE: {self.match.get('match_date','')}    GROUND: {self.match.get('ground','')}",
-            f"RESULT: {self.match.get('result','In progress')}",
-            ""
-        ]
+        def add_heading(txt, size=15, color=GOLD, height=dp(30)):
+            w = Label(text=txt, color=color, font_size=dp(size), bold=True,
+                      size_hint_y=None, height=height, halign="left", valign="middle")
+            w.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+            content.add_widget(w)
+
+        def add_info(txt, size=12, height=dp(25)):
+            w = Label(text=txt, color=WHITE, font_size=dp(size), size_hint_y=None,
+                      height=height, halign="left", valign="middle")
+            w.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+            content.add_widget(w)
+
+        def add_table(headers, rows, ratios, font=11):
+            for row_index, values in enumerate([headers] + rows):
+                line = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(30), spacing=dp(2))
+                for j, value in enumerate(values):
+                    cell = Label(text=str(value), color=(0.35,0.82,0.90,1) if row_index==0 else WHITE,
+                                 bold=(row_index==0), font_size=dp(font),
+                                 size_hint_x=ratios[j], halign="left" if j==0 else "center",
+                                 valign="middle", shorten=True, shorten_from="right")
+                    cell.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+                    line.add_widget(cell)
+                content.add_widget(line)
+
+        add_heading("CRICKET SCORER  |  COMPLETE MATCH SCORECARD", 16)
+        add_info("MATCH: " + " vs ".join(teams))
+        add_info(f"DATE: {self.match.get('match_date','')}     GROUND: {self.match.get('ground','')}")
+        add_info("RESULT: " + str(self.match.get("result", "In progress")))
         for idx, inn in enumerate(innings):
             team = teams[idx] if idx < len(teams) else f"Team {idx+1}"
             overs = f"{inn.get('balls',0)//6}.{inn.get('balls',0)%6}"
-            lines.extend([
-                "=" * 42,
-                f"INNINGS {idx+1}: {team}",
-                f"SCORE: {inn.get('runs',0)}/{inn.get('wickets',0)}     OVERS: {overs}",
-                "-" * 42,
-                "BATTING",
-                "PLAYER                 R    B   4s   6s   STATUS",
-                "-" * 42
-            ])
+            add_heading(f"INNINGS {idx+1} — {team}", 15, GOLD, dp(34))
+            add_info(f"SCORE: {inn.get('runs',0)}/{inn.get('wickets',0)}     OVERS: {overs}", 13)
+            add_heading("BATTING", 13, (0.35,0.82,0.90,1), dp(25))
+            bat_rows=[]
             for name, st in inn.get("bats", {}).items():
                 status = st.get("dismissal") if st.get("out") else "Not out"
-                lines.append(f"{name[:18]:18} {st.get('runs',0):>4} {st.get('balls',0):>4} {st.get('fours',0):>4} {st.get('sixes',0):>4}  {status}")
-            extras = inn.get("extras", {})
-            lines.extend([
-                "Extras: " + ", ".join(f"{k} {v}" for k, v in extras.items()),
-                f"Total extras: {sum(extras.values())}",
-                "",
-                "BOWLING",
-                "BOWLER                 O      M    R    W   DOTS",
-                "-" * 42
-            ])
+                bat_rows.append([name, st.get("runs",0), st.get("balls",0), st.get("fours",0), st.get("sixes",0), status])
+            add_table(["PLAYER","R","B","4s","6s","STATUS"], bat_rows, [0.34,0.10,0.10,0.10,0.10,0.26], 10)
+            extras=inn.get("extras",{})
+            add_info("EXTRAS: " + "   ".join(f"{k}: {v}" for k,v in extras.items()))
+            add_info(f"TOTAL EXTRAS: {sum(extras.values())}")
+            add_heading("BOWLING", 13, (0.35,0.82,0.90,1), dp(25))
+            bowl_rows=[]
             for name, st in inn.get("bowls", {}).items():
-                lines.append(f"{name[:18]:18} {st.get('balls',0)//6}.{st.get('balls',0)%6} {st.get('maidens',0):>5} {st.get('runs',0):>4} {st.get('wickets',0):>4} {st.get('dots',0):>6}")
-            lines.extend(["", "PARTNERSHIPS"])
+                bowl_rows.append([name, f"{st.get('balls',0)//6}.{st.get('balls',0)%6}", st.get("maidens",0), st.get("runs",0), st.get("wickets",0), st.get("dots",0)])
+            add_table(["BOWLER","O","M","R","W","DOTS"], bowl_rows, [0.34,0.12,0.10,0.12,0.10,0.22], 10)
+            add_heading("PARTNERSHIPS", 13, (0.35,0.82,0.90,1), dp(25))
             if inn.get("partnerships"):
-                for part in inn.get("partnerships", []):
-                    lines.append(f"{' & '.join(part.get('batters', []))}: {part.get('runs',0)} runs ({part.get('balls',0)} balls)")
+                for part in inn.get("partnerships",[]):
+                    add_info(f"{' & '.join(part.get('batters',[]))}: {part.get('runs',0)} runs ({part.get('balls',0)} balls)")
             else:
-                lines.append("No completed partnerships.")
-            lines.extend(["", "OVER-BY-OVER"])
-            if inn.get("over_details"):
-                for over in inn.get("over_details", []):
-                    lines.append(f"Over {over.get('over','')} ({over.get('bowler','')}): {' '.join(over.get('balls',[]))} = {over.get('runs',0)} runs")
-            else:
-                lines.append("No completed overs.")
-            lines.append("")
-        self.text_popup("Complete Match Scorecard", "\n".join(lines))
-
-    def text_popup(self,title,text):
-        box=BoxLayout(orientation="vertical",padding=dp(10),spacing=dp(8))
-        lab=Label(text=text,color=WHITE,halign="left",valign="top",size_hint_y=None,font_size=dp(13))
-        lab.bind(width=lambda inst,w:setattr(inst,"text_size",(w-dp(12),None)),
-                 texture_size=lambda inst,size:setattr(inst,"height",size[1]+dp(20)))
-        sc=ScrollView();sc.add_widget(lab);box.add_widget(sc)
-        pop=Popup(title=title,content=box,size_hint=(.95,.85))
-        box.add_widget(self.btn("CLOSE",pop.dismiss,GREEN));pop.open()
+                add_info("No completed partnerships.")
+            add_heading("OVER-BY-OVER", 13, (0.35,0.82,0.90,1), dp(25))
+            for over in inn.get("over_details",[]):
+                add_info(f"Over {over.get('over','')} ({over.get('bowler','')}): {'  '.join(over.get('balls',[]))}  = {over.get('runs',0)} runs", 11, dp(28))
+            partial = inn.get("current_over", [])
+            if partial:
+                over_no = inn.get("balls",0)//6 + 1
+                bowler = inn.get("bowler") or "Bowler"
+                add_info(f"Over {over_no} — IN PROGRESS ({bowler}): {'  '.join(partial)}  = {inn.get('over_charged',0)} runs so far", 11, dp(32))
+            elif not inn.get("over_details"):
+                add_info("No deliveries recorded yet.")
+        sc.add_widget(content)
+        root.add_widget(sc)
+        close = self.btn("CLOSE", lambda: pop.dismiss(), GREEN, 48)
+        root.add_widget(close)
+        pop = Popup(title="Complete Match Scorecard", content=root, size_hint=(.96,.90))
+        pop.open()
 
     def end_innings(self,auto=False):
         if not self.match or not self.data:return
@@ -577,7 +600,7 @@ class CricketScorerAndroid(App):
             self.complete_match()
     def snapshot(self):
         d=self.data
-        return {k:copy.deepcopy(d[k]) for k in ("runs","wickets","balls","extras","bats","bowls","partnerships","over_details","partnership","current_over")}
+        return {k:copy.deepcopy(d[k]) for k in ("runs","wickets","balls","extras","bats","bowls","partnerships","over_details","partnership","current_over")} | {"bowler": d.get("bowler"), "over_charged": d.get("over_charged", 0)}
     def complete_match(self):
         if self.match["finished"]:return
         self.match["completed"]=[self.match.get("first_score") or self.snapshot(),self.snapshot()]
@@ -686,36 +709,45 @@ class CricketScorerAndroid(App):
             if not self.match or not self.data:
                 self.popup_message("PDF Export", "There is no match to export.")
                 return
-
-            os.makedirs(self.user_data_dir, exist_ok=True)
             innings = list(self.match.get("completed", []))
+            current = self.snapshot()
             if self.match.get("finished"):
                 if not innings:
-                    innings = [self.snapshot()]
+                    innings = [current]
+            elif len(innings) < self.match.get("innings", 1):
+                innings.append(current)
             else:
-                current = self.snapshot()
-                if len(innings) < self.match.get("innings", 1):
-                    innings.append(current)
-                else:
-                    innings[-1] = current
+                innings[-1] = current
 
             filename = "Cricket_Scorecard_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".pdf"
-            path = os.path.join(self.user_data_dir, filename)
-            write_professional_scorecard_pdf(path, self.match, innings)
-
-            if not os.path.exists(path) or os.path.getsize(path) < 300:
-                raise IOError("PDF file was not saved correctly.")
-
-            self.popup_message(
-                "PDF Saved Successfully",
-                "Your professional match scorecard PDF has been created.\n\n"
-                + filename
-                + "\n\nSaved in Cricket Scorer app storage."
-            )
-        except Exception as exc:
-            # Keep the scorer alive and show the actual error instead of exiting.
+            saved_paths = []
+            # Preferred: public Downloads folder on Android (requires storage permission).
             try:
-                self.popup_message("PDF Export Error", f"{type(exc).__name__}: {exc}")
+                from android.storage import primary_external_storage_path
+                downloads = os.path.join(primary_external_storage_path(), "Download")
+                os.makedirs(downloads, exist_ok=True)
+                public_path = os.path.join(downloads, filename)
+                write_professional_scorecard_pdf(public_path, self.match, innings)
+                if os.path.isfile(public_path) and os.path.getsize(public_path) > 300:
+                    saved_paths.append(public_path)
+            except Exception as external_error:
+                print("Public Downloads save unavailable:", repr(external_error))
+
+            # Always keep a private copy as a fallback and as a reliable app backup.
+            os.makedirs(self.user_data_dir, exist_ok=True)
+            private_path = os.path.join(self.user_data_dir, filename)
+            if not saved_paths:
+                write_professional_scorecard_pdf(private_path, self.match, innings)
+                if not os.path.isfile(private_path) or os.path.getsize(private_path) < 300:
+                    raise IOError("PDF file could not be created.")
+                saved_paths.append(private_path)
+
+            location = saved_paths[0]
+            self.popup_message("PDF SAVED", "Professional scorecard PDF created successfully.\\n\\n"
+                                + filename + "\\n\\nLocation:\\n" + location)
+        except Exception as exc:
+            try:
+                self.popup_message("PDF EXPORT ERROR", f"{type(exc).__name__}: {exc}")
             except Exception:
                 print("PDF export failed:", repr(exc))
 
