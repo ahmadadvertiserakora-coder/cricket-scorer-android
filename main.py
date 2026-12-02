@@ -202,8 +202,9 @@ class CricketScorerAndroid(App):
                        current_over=[],over_details=[])
         self.undo_stack=[]
 
-    def select_openers(self):
-        self.ask_text("Opening batter","Enter striker name",lambda s:self._opener(s,"striker"))
+    def select_openers(self, second_innings=False):
+        title = "Second innings - Opening batter" if second_innings else "Opening batter"
+        self.ask_text(title,"Enter striker name",lambda s:self._opener(s,"striker"))
     def _opener(self, name, slot):
         if name in self.data["bats"]:
             self.popup_message("Duplicate player","This batter already exists."); return self.select_openers()
@@ -425,8 +426,9 @@ class CricketScorerAndroid(App):
             self.match["first_score"]=self.snapshot()
             self.match["completed"]=[self.match["first_score"]]
             self.match["innings"]=2; self.new_innings(); self.save_auto()
-            self.popup_message("Second innings","First innings complete. Start the second innings.")
-            self.select_openers()
+            # Open only one popup at a time on Android. The second-innings title
+            # informs the scorer without stacking a message popup over the input popup.
+            self.select_openers(second_innings=True)
         else:
             self.match["completed"]=[self.match["first_score"],self.snapshot()]
             self.complete_match()
