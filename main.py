@@ -312,10 +312,12 @@ class CricketScorerAndroid(App):
             self.popup_message("Duplicate player","This batter already exists."); return self.select_openers()
         self.data["bats"][name]=dict(runs=0,balls=0,fours=0,sixes=0,out=False,dismissal="",dismissed_by="")
         self.data[slot]=name
+        self.save_auto()
         if slot=="striker":
             self.ask_text("Opening batter","Enter non-striker name",lambda n:self._opener(n,"non"))
         else:
             self.data["partnership"]={"batters":[self.data["striker"],self.data["non"]],"runs":0,"balls":0}
+            self.save_auto()
             self.select_bowler()
 
     def select_bowler(self):
@@ -634,22 +636,67 @@ class CricketScorerAndroid(App):
         body.add_widget(self.btn("MATCH HISTORY",self.history,PANEL))
 
     def save_auto(self):
-        if not self.match or not self.data:return
-        payload={"match":self.match,"data":self.data,"undo_stack":self.undo_stack}
+        if not self.match or self.data is None:
+            return False
+        payload={"match":self.match,"data":self.data,"undo_stack":self.undo_stack,
+                 "saved_at":datetime.now().isoformat(timespec="seconds")}
         try:
-            with open(self.autosave,"w",encoding="utf-8") as f:json.dump(payload,f,ensure_ascii=False)
-        except Exception:pass
+            os.makedirs(self.user_data_dir, exist_ok=True)
+            temp_path=self.autosave+".tmp"
+            with open(temp_path,"w",encoding="utf-8") as f:
+                json.dump(payload,f,ensure_ascii=False)
+                f.flush(); os.fsync(f.fileno())
+            os.replace(temp_path,self.autosave)
+            return True
+        except Exception as exc:
+            print("Autosave failed:",repr(exc))
+            return False
 
     def resume_match(self):
         try:
-            with open(self.autosave,encoding="utf-8") as f:p=json.load(f)
-            self.match=p["match"];self.data=p["data"];self.undo_stack=p.get("undo_stack",[])
-            if self.match.get("finished"):self.complete_match()
-            elif self.data.get("pending")=="openers":self.select_openers()
-            elif self.data.get("pending")=="bowler":self.select_bowler()
-            elif self.data.get("pending")=="batter":self.ask_new_batter()
-            else:self.score_screen()
-        except Exception:self.popup_message("Resume","No saved match was found.")
+            if not os.path.isfile(self.autosave):
+                self.popup_message("Resume Match","No saved match was found on this installation. Start a match and it will autosave automatically.")
+                return
+            with open(self.autosave,encoding="utf-8") as f:
+                p=json.load(f)
+            if not isinstance(p,dict) or not isinstance(p.get("match"),dict) or not isinstance(p.get("data"),dict):
+                raise ValueError("Saved match file is incomplete or damaged.")
+            self.match=p["match"]
+            self.data=p["data"]
+            self.undo_stack=p.get("undo_stack",[])
+            if not isinstance(self.undo_stack,list): self.undo_stack=[]
+            d=self.data
+            # Backward compatibility for autosaves created by earlier app builds.
+            d.setdefault("extras",{"WD":0,"NB":0,"B":0,"LB":0})
+            d.setdefault("bats",{}); d.setdefault("bowls",{})
+            d.setdefault("partnership",{"batters":[],"runs":0,"balls":0})
+            d.setdefault("partnerships",[]); d.setdefault("current_over",[])
+            d.setdefault("over_details",[]); d.setdefault("pending",None)
+            d.setdefault("striker",None); d.setdefault("non",None); d.setdefault("bowler",None)
+            d.setdefault("runs",0); d.setdefault("wickets",0); d.setdefault("balls",0)
+            self.root_box.clear_widgets()
+            if self.match.get("finished"):
+                self.show_completed_match()
+            elif d.get("pending")=="openers" or not d.get("striker") or not d.get("non"):
+                self.select_openers(second_innings=self.match.get("innings",1)==2)
+            elif d.get("pending")=="bowler" or not d.get("bowler"):
+                self.select_bowler()
+            elif d.get("pending")=="batter":
+                self.ask_new_batter()
+            else:
+                self.score_screen()
+        except Exception as exc:
+            self.popup_message("Resume Error",f"Saved match could not be opened.\n{type(exc).__name__}: {exc}")
+
+    def show_completed_match(self):
+        self.reset()
+        body=self.scroll_page()
+        self.header(body,"MATCH COMPLETED")
+        body.add_widget(self.label(self.match.get("result","Match completed"),22,GOLD,70))
+        body.add_widget(self.btn("VIEW SCORECARD",self.live_scorecard,GREEN))
+        body.add_widget(self.btn("EXPORT PDF",self.export_pdf))
+        body.add_widget(self.btn("NEW MATCH",self.home,PANEL))
+        body.add_widget(self.btn("MATCH HISTORY",self.history,PANEL))
 
     def archive_match(self):
         records=self.load_history()
