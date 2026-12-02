@@ -34,9 +34,14 @@ jobs:
           python3 -m pip install --user buildozer cython==0.29.36
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: Verify Android build configuration
+        run: |
+          echo "---- Buildozer settings ----"
+          grep -nE '^(requirements|p4a.branch|android.minapi|android.archs)' buildozer.spec
+          grep -q '^p4a.branch = develop$' buildozer.spec
+
       - name: Build APK
         run: |
-          java -version
           buildozer -v android debug
 
       - name: Upload APK
