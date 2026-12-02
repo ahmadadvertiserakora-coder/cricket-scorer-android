@@ -230,7 +230,7 @@ class CricketScorerAndroid(App):
     def _new_bowler(self,name):
         if name in self.data["bowls"]:
             self.popup_message("Duplicate","Bowler already exists."); return self.select_bowler()
-        self.data["bowls"][name]=dict(balls=0,runs=0,wickets=0,maidens=0); self._bowler(name)
+        self.data["bowls"][name]=dict(balls=0,runs=0,wickets=0,maidens=0,dots=0); self._bowler(name)
 
     def score_screen(self):
         self.reset()
@@ -338,7 +338,10 @@ class CricketScorerAndroid(App):
             d["extras"]["NB"]+=1; d["extras"][kind.split("_",1)[1]]+=total-1
         charged=(1 if kind.startswith("NB_") else 0) if kind in ("B","LB") or kind.startswith("NB_") else total
         bowler["runs"]+=charged; d["over_charged"]+=charged
-        if legal:d["balls"]+=1; bowler["balls"]+=1
+        bowler.setdefault("dots",0)
+        if legal:
+            d["balls"]+=1; bowler["balls"]+=1
+            if total==0: bowler["dots"]+=1
         if wicket:
             d["wickets"]+=1; batter["out"]=True; batter["dismissal"]=dismissal or "Out"
             batter["dismissed_by"]="" if str(dismissal).startswith("Run out") else d["bowler"]
@@ -396,20 +399,42 @@ class CricketScorerAndroid(App):
         self.data=self.undo_stack.pop(); self.save_auto(); self.score_screen()
 
     def live_scorecard(self):
-        d=self.data
-        lines=["BATTING"]
-        for name,s in d["bats"].items():
-            st=s["dismissal"] if s["out"] else "Not out"
-            lines.append(f"{name}: {s['runs']} ({s['balls']})  4s:{s['fours']}  6s:{s['sixes']}  {st}")
-        lines.append("\nBOWLING")
-        for name,s in d["bowls"].items():
-            lines.append(f"{name}: {s['balls']//6}.{s['balls']%6} overs, {s['runs']} runs, {s['wickets']} wickets")
-        lines.append("\nEXTRAS: "+str(d["extras"]))
-        lines.append("\nPARTNERSHIPS")
-        for p in d["partnerships"]:lines.append(f"{' & '.join(p['batters'])}: {p['runs']} ({p['balls']})")
-        lines.append("\nOVER DETAILS")
-        for o in d["over_details"]:lines.append(f"Over {o['over']} ({o['bowler']}): {' '.join(o['balls'])} = {o['runs']}")
-        self.text_popup("Complete scorecard","\n".join(lines))
+        if not self.match or not self.data:
+            self.popup_message("Scorecard","No match scorecard is available.")
+            return
+        innings = list(self.match.get("completed", []))
+        if self.match.get("finished"):
+            if not innings:
+                innings = [self.snapshot()]
+        else:
+            current = self.snapshot()
+            if len(innings) < self.match.get("innings", 1):
+                innings.append(current)
+            else:
+                innings[-1] = current
+        teams = self.match.get("teams", ["Team A", "Team B"])
+        lines = ["CRICKET SCORER - COMPLETE MATCH SCORECARD",
+                 " vs ".join(teams),
+                 f"Date: {self.match.get('match_date','')} | Ground: {self.match.get('ground','')}",
+                 f"Result: {self.match.get('result','In progress')}"]
+        for idx, inn in enumerate(innings):
+            team = teams[idx] if idx < len(teams) else f"Team {idx+1}"
+            lines.append(f"\\nINNINGS {idx+1} - {team}: {inn.get('runs',0)}/{inn.get('wickets',0)} ({inn.get('balls',0)//6}.{inn.get('balls',0)%6} overs)")
+            lines.append("BATTING")
+            for name, st in inn.get("bats", {}).items():
+                status = st.get("dismissal") if st.get("out") else "Not out"
+                lines.append(f"{name}: {st.get('runs',0)} ({st.get('balls',0)})  4s:{st.get('fours',0)}  6s:{st.get('sixes',0)}  {status}")
+            lines.append("BOWLING")
+            for name, st in inn.get("bowls", {}).items():
+                lines.append(f"{name}: {st.get('balls',0)//6}.{st.get('balls',0)%6} overs, {st.get('runs',0)} runs, {st.get('wickets',0)} wickets, {st.get('dots',0)} dot balls")
+            lines.append("EXTRAS: " + str(inn.get("extras", {})))
+            lines.append("PARTNERSHIPS")
+            for part in inn.get("partnerships", []):
+                lines.append(f"{' & '.join(part.get('batters', []))}: {part.get('runs',0)} ({part.get('balls',0)} balls)")
+            lines.append("OVER DETAILS")
+            for over in inn.get("over_details", []):
+                lines.append(f"Over {over.get('over','')} ({over.get('bowler','')}): {' '.join(over.get('balls',[]))} = {over.get('runs',0)}")
+        self.text_popup("Complete Match Scorecard", "\\n".join(lines))
 
     def text_popup(self,title,text):
         box=BoxLayout(orientation="vertical",padding=dp(10),spacing=dp(8))
@@ -495,11 +520,38 @@ class CricketScorerAndroid(App):
                 m=rec.get("match",{}); teams=" vs ".join(m.get("teams",[]))
                 searchable=" ".join([m.get("match_date",""),teams,m.get("ground",""),m.get("result",""),m.get("league_type","")]).casefold()
                 if q and q not in searchable:continue
-                results.add_widget(self.btn(f"{m.get('match_date','')} | {teams}\n{m.get('ground','')} | {m.get('result','In progress')}",
-                    lambda r=rec:self.show_history_record(r),PANEL,64))
+                row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(62), spacing=dp(5))
+                row.add_widget(self.btn(f"{m.get('match_date','')} | {teams}\\n{m.get('ground','')} | {m.get('result','In progress')}",
+                    lambda r=rec:self.show_history_record(r),PANEL,62))
+                row.add_widget(self.btn("DELETE", lambda r=rec:self.confirm_delete_history(r, pop, populate), (0.60,0.10,0.10,1), 62))
+                results.add_widget(row)
         search.bind(text=populate);populate()
         box.add_widget(self.btn("CLOSE",pop.dismiss,GREEN))
         pop.open()
+    def confirm_delete_history(self, rec, history_popup, refresh_callback):
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+        box.add_widget(self.label("Permanently delete this match from history?", 15, WHITE))
+        confirm = Popup(title="Delete match?", content=box, size_hint=(.9,.42))
+        actions = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(48), spacing=dp(8))
+        actions.add_widget(self.btn("CANCEL", confirm.dismiss, PANEL))
+        actions.add_widget(self.btn("DELETE", lambda:self.delete_history_record(rec, confirm, refresh_callback), (0.65,0.10,0.10,1)))
+        box.add_widget(actions)
+        confirm.open()
+
+    def delete_history_record(self, rec, confirm_popup, refresh_callback):
+        target_id = rec.get("match", {}).get("match_id")
+        records = self.load_history()
+        updated = [item for item in records if item.get("match", {}).get("match_id") != target_id]
+        try:
+            with open(self.history_file, "w", encoding="utf-8") as f:
+                json.dump(updated, f, ensure_ascii=False, indent=2)
+            confirm_popup.dismiss()
+            refresh_callback()
+            self.popup_message("History", "Selected match deleted from history.")
+        except Exception as e:
+            confirm_popup.dismiss()
+            self.popup_message("Delete error", str(e))
+
     def show_history_record(self,rec):
         m=rec.get("match",{})
         lines=[f"{' vs '.join(m.get('teams',[]))}",f"Date: {m.get('match_date','')} | Ground: {m.get('ground','')}",f"Result: {m.get('result','In progress')}"]
@@ -508,11 +560,12 @@ class CricketScorerAndroid(App):
             lines += [f"\nINNINGS {i+1} — {team}: {inn.get('runs',0)}/{inn.get('wickets',0)} ({inn.get('balls',0)//6}.{inn.get('balls',0)%6})"]
             for name,s in inn.get("bats",{}).items():lines.append(f"{name}: {s.get('runs',0)} ({s.get('balls',0)})")
             lines.append("Extras: "+str(inn.get("extras",{})))
-            for name,s in inn.get("bowls",{}).items():lines.append(f"{name}: {s.get('balls',0)//6}.{s.get('balls',0)%6} - {s.get('runs',0)} - {s.get('wickets',0)}")
+            for name,s in inn.get("bowls",{}).items():lines.append(f"{name}: {s.get('balls',0)//6}.{s.get('balls',0)%6} - {s.get('runs',0)} - {s.get('wickets',0)} - Dots: {s.get('dots',0)}")
         self.text_popup("Full match history", "\n".join(lines))
 
     def export_pdf(self):
         try:
+            os.makedirs(self.user_data_dir, exist_ok=True)
             path=os.path.join(self.user_data_dir, f"Cricket_Scorecard_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf")
             lines = [
                 "CRICKET SCORER - MATCH SCORECARD",
@@ -534,7 +587,7 @@ class CricketScorerAndroid(App):
                     lines.append(f"{n} | {s['runs']} | {s['balls']} | {s['fours']} | {s['sixes']} | {s.get('dismissal') or 'Not out'}")
                 lines += ["", "BOWLING: Name | Overs | Runs | Wickets"]
                 for n,s in inn.get("bowls",{}).items():
-                    lines.append(f"{n} | {s['balls']//6}.{s['balls']%6} | {s['runs']} | {s['wickets']}")
+                    lines.append(f"{n} | {s['balls']//6}.{s['balls']%6} | {s['runs']} | {s['wickets']} | Dot balls: {s.get('dots',0)}")
                 lines.append("Extras: " + str(inn.get("extras",{})))
                 lines.append("Partnerships:")
                 for p in inn.get("partnerships",[]):
@@ -546,7 +599,9 @@ class CricketScorerAndroid(App):
             if self.match.get("result"):
                 lines.append("RESULT: " + self.match["result"])
             write_simple_pdf(path, lines)
-            self.popup_message("PDF saved", f"Scorecard PDF saved in app storage:\n{path}")
+            if not os.path.isfile(path) or os.path.getsize(path) < 100:
+                raise IOError("PDF file could not be created.")
+            self.popup_message("PDF saved", f"Scorecard PDF created successfully.\nFile: {os.path.basename(path)}\nSaved in Cricket Scorer app storage.")
         except Exception as e:
             self.popup_message("PDF error", str(e))
 
