@@ -1,23 +1,29 @@
-CRICKET SCORER V11 ANDROID - JAVA 17 FIX
+LATEST ANDROID BUILD FIX - BRANCH VERIFICATION
 
-The latest uploaded GitHub Actions log shows the actual remaining failure:
-Android Gradle plugin requires Java 17, but the runner was using Java 11
-(/usr/lib/jvm/temurin-11-jdk-amd64).
+The newest uploaded run still failed with:
+charset_normalizer-3.5.3-cp314-cp314-android_24_arm64_v8a.whl is not a supported wheel.
 
-This package fixes the workflow by adding actions/setup-java@v4 with
-Temurin Java 17 before the Buildozer step. The workflow prints java -version
-to verify the selected JDK.
+The run log confirms Java 17 is now active. However, it also confirms Buildozer ran:
+git clone -b master ... kivy/python-for-android.git
+So the p4a develop setting had NOT reached the Buildozer config used in that run.
 
-It retains:
-- p4a.branch = develop
-- android.minapi = 24
-- V11 No Ball: completed runs = total entered - 1; odd completed runs rotate strike;
-  one no-ball extra is recorded.
+This package fixes that and makes GitHub verify it before the lengthy build:
+- buildozer.spec has `p4a.branch = develop` inside [app].
+- workflow prints and checks that exact setting before running Buildozer.
+- Java 17 remains configured.
+- min API is 24 and architecture is arm64-v8a only.
+- main.py includes the V11 plain No Ball strike rotation fix.
 
-Replace these in GitHub:
-1. main.py in repository root
-2. buildozer.spec in repository root
+IMPORTANT: Replace all three files at exactly these paths:
+1. main.py
+2. buildozer.spec
 3. .github/workflows/main.yml
 
-Commit changes, then Actions -> Build Cricket Scorer V11 APK -> Run workflow.
-This is a source/build package, not a compiled APK.
+Do not upload buildozer.spec under another name or in a subfolder.
+Do not use the root-level main.yml.
+After commit, run Actions. The new log must show:
+p4a.branch = develop
+and `git clone -b develop ... python-for-android`.
+If it shows master, stop and send the screenshot; do not wait 15 minutes.
+
+This is a source package, not a compiled APK.
