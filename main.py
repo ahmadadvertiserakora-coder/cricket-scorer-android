@@ -290,12 +290,8 @@ class CricketScorerAndroid(App):
     def _extra_value(self,kind,value):
         try: amount=int(value); assert 1<=amount<=20
         except: self.popup_message("Invalid","Enter a whole number from 1 to 20."); return
-        if kind=="NB":
-            completed_runs=amount-1
-            self.record(amount,completed_runs,False,(completed_runs%2==1),"NB")
-        else:
-            legal=kind in ("B","LB")
-            self.record(amount,0,legal,(kind in ("B","LB") and amount%2==1),kind)
+        legal=kind in ("B","LB")
+        self.record(amount,0,legal,(kind in ("B","LB") and amount%2==1),kind)
     def wide_bye(self):
         self.ask_text("Wide + Bye","Total runs INCLUDING 1 wide (e.g. 2 = wide + 1 bye)",self._wide_value)
     def _wide_value(self,value):
@@ -330,10 +326,7 @@ class CricketScorerAndroid(App):
         if legal or kind=="NB" or kind.startswith("NB_"):batter["balls"]+=1
         if bat_runs==4:batter["fours"]+=1
         if bat_runs==6:batter["sixes"]+=1
-        if kind=="NB":
-            d["extras"]["NB"]+=1
-        elif kind in d["extras"]:
-            d["extras"][kind]+=total
+        if kind in d["extras"]:d["extras"][kind]+=total
         elif kind.startswith("NB_"):
             d["extras"]["NB"]+=1; d["extras"][kind.split("_",1)[1]]+=total-1
         charged=(1 if kind.startswith("NB_") else 0) if kind in ("B","LB") or kind.startswith("NB_") else total
