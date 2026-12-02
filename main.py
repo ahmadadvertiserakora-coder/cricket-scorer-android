@@ -2,6 +2,7 @@ import os, json, copy, uuid, textwrap
 from datetime import datetime
 from kivy.app import App
 from kivy.metrics import dp
+from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.gridlayout import GridLayout
@@ -96,11 +97,17 @@ def write_professional_scorecard_pdf(path, match, innings):
         for name, st in inn.get("bowls", {}).items():
             row(f"{name[:30]:30} {st.get('balls',0)//6}.{st.get('balls',0)%6:1} {st.get('maidens',0):>6} {st.get('runs',0):>6} {st.get('wickets',0):>6} {st.get('dots',0):>7}", 8)
         section("Partnerships")
-        if inn.get("partnerships"):
-            for part in inn.get("partnerships", []):
-                row(f"{' & '.join(part.get('batters', []))}: {part.get('runs',0)} runs ({part.get('balls',0)} balls)")
+        partnership_rows = list(inn.get("partnerships", []))
+        active_partnership = inn.get("partnership", {})
+        active_pair = active_partnership.get("batters", [])
+        if len(active_pair) == 2 and (active_partnership.get("runs", 0) or active_partnership.get("balls", 0)):
+            partnership_rows.append(active_partnership)
+        if partnership_rows:
+            for part in partnership_rows:
+                label = "CURRENT" if part is active_partnership else "COMPLETED"
+                row(f"{label}: {' & '.join(part.get('batters', []))}: {part.get('runs',0)} runs ({part.get('balls',0)} balls)")
         else:
-            row("No completed partnerships recorded.")
+            row("No partnership runs recorded yet.")
         section("Over-by-over")
         has_over_details = bool(inn.get("over_details"))
         for over in inn.get("over_details", []):
@@ -367,7 +374,10 @@ class CricketScorerAndroid(App):
             g.add_widget(self.btn(text,fn,GREEN if text=="END INNINGS" else PANEL,50))
         body.add_widget(g)
         body.add_widget(self.label("CURRENT OVER: "+"  ".join(d.get("current_over",[])),12,GOLD,34))
-        body.add_widget(self.label("PARTNERSHIP: "+str(d.get("partnership",{}).get("runs",0))+" runs / "+str(d.get("partnership",{}).get("balls",0))+" balls",12,WHITE,28))
+        live_pair = d.get("partnership", {}).get("batters", [])
+        live_pair_text = " & ".join(live_pair) if live_pair else "Waiting for batters"
+        live_part = d.get("partnership", {})
+        body.add_widget(self.label(f"CURRENT PARTNERSHIP: {live_pair_text}  |  {live_part.get('runs',0)} runs / {live_part.get('balls',0)} balls",12,WHITE,34))
 
     def ready(self):
         d=self.data
@@ -564,11 +574,17 @@ class CricketScorerAndroid(App):
                 bowl_rows.append([name, f"{st.get('balls',0)//6}.{st.get('balls',0)%6}", st.get("maidens",0), st.get("runs",0), st.get("wickets",0), st.get("dots",0)])
             add_table(["BOWLER","O","M","R","W","DOTS"], bowl_rows, [0.34,0.12,0.10,0.12,0.10,0.22], 10)
             add_heading("PARTNERSHIPS", 13, (0.35,0.82,0.90,1), dp(25))
-            if inn.get("partnerships"):
-                for part in inn.get("partnerships",[]):
-                    add_info(f"{' & '.join(part.get('batters',[]))}: {part.get('runs',0)} runs ({part.get('balls',0)} balls)")
+            partnership_rows = list(inn.get("partnerships", []))
+            active_partnership = inn.get("partnership", {})
+            active_pair = active_partnership.get("batters", [])
+            if len(active_pair) == 2 and (active_partnership.get("runs", 0) or active_partnership.get("balls", 0)):
+                partnership_rows.append(active_partnership)
+            if partnership_rows:
+                for part in partnership_rows:
+                    label = "CURRENT" if part is active_partnership else "COMPLETED"
+                    add_info(f"{label}: {' & '.join(part.get('batters',[]))}: {part.get('runs',0)} runs ({part.get('balls',0)} balls)")
             else:
-                add_info("No completed partnerships.")
+                add_info("No partnership runs recorded yet.")
             add_heading("OVER-BY-OVER", 13, (0.35,0.82,0.90,1), dp(25))
             for over in inn.get("over_details",[]):
                 add_info(f"Over {over.get('over','')} ({over.get('bowler','')}): {'  '.join(over.get('balls',[]))}  = {over.get('runs',0)} runs", 11, dp(28))
@@ -663,7 +679,7 @@ class CricketScorerAndroid(App):
                 if q and q not in searchable:continue
                 row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(62), spacing=dp(5))
                 row.add_widget(self.btn(f"{m.get('match_date','')} | {teams}\n{m.get('ground','')} | {m.get('result','In progress')}",
-                    lambda r=rec:self.show_history_record(r),PANEL,62))
+                    lambda r=rec:self.open_history_record(r, pop),PANEL,62))
                 row.add_widget(self.btn("DELETE", lambda r=rec:self.confirm_delete_history(r, pop, populate), (0.60,0.10,0.10,1), 62))
                 results.add_widget(row)
         search.bind(text=populate);populate()
@@ -693,15 +709,47 @@ class CricketScorerAndroid(App):
             confirm_popup.dismiss()
             self.popup_message("Delete error", str(e))
 
+    def open_history_record(self, rec, history_popup):
+        # Dismiss the list before opening a detail popup on Android.
+        history_popup.dismiss()
+        Clock.schedule_once(lambda _dt: self.show_history_record(rec), 0.20)
+
+    def text_popup(self, title, text):
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        scroll = ScrollView(do_scroll_x=False)
+        label = Label(text=str(text), color=WHITE, font_size=dp(13),
+                      size_hint_y=None, halign="left", valign="top")
+        label.bind(width=lambda inst, width: setattr(inst, "text_size", (width-dp(12), None)))
+        label.bind(texture_size=lambda inst, size: setattr(inst, "height", size[1]+dp(12)))
+        scroll.add_widget(label)
+        box.add_widget(scroll)
+        popup = Popup(title=title, content=box, size_hint=(.96,.90))
+        box.add_widget(self.btn("CLOSE", popup.dismiss, GREEN, 48))
+        popup.open()
+
     def show_history_record(self,rec):
         m=rec.get("match",{})
         lines=[f"{' vs '.join(m.get('teams',[]))}",f"Date: {m.get('match_date','')} | Ground: {m.get('ground','')}",f"Result: {m.get('result','In progress')}"]
+        teams = m.get("teams", ["Team A", "Team B"])
         for i,inn in enumerate(m.get("completed",[])):
-            team=m.get("teams",["Team A","Team B"])[i]
+            team = teams[i] if i < len(teams) else f"Team {i+1}"
             lines += [f"\nINNINGS {i+1} — {team}: {inn.get('runs',0)}/{inn.get('wickets',0)} ({inn.get('balls',0)//6}.{inn.get('balls',0)%6})"]
-            for name,s in inn.get("bats",{}).items():lines.append(f"{name}: {s.get('runs',0)} ({s.get('balls',0)})")
+            lines.append("BATTING")
+            for name,s in inn.get("bats",{}).items():
+                status = s.get("dismissal") if s.get("out") else "Not out"
+                lines.append(f"{name}: {s.get('runs',0)} ({s.get('balls',0)}) | 4s {s.get('fours',0)} | 6s {s.get('sixes',0)} | {status}")
             lines.append("Extras: "+str(inn.get("extras",{})))
-            for name,s in inn.get("bowls",{}).items():lines.append(f"{name}: {s.get('balls',0)//6}.{s.get('balls',0)%6} - {s.get('runs',0)} - {s.get('wickets',0)} - Dots: {s.get('dots',0)}")
+            lines.append("BOWLING")
+            for name,s in inn.get("bowls",{}).items():
+                lines.append(f"{name}: {s.get('balls',0)//6}.{s.get('balls',0)%6} overs | {s.get('runs',0)} runs | {s.get('wickets',0)} wickets | Dots: {s.get('dots',0)}")
+            partnership_rows = list(inn.get("partnerships", []))
+            active = inn.get("partnership", {})
+            if len(active.get("batters", [])) == 2 and (active.get("runs", 0) or active.get("balls", 0)):
+                partnership_rows.append(active)
+            lines.append("PARTNERSHIPS")
+            for part in partnership_rows:
+                label = "CURRENT" if part is active else "COMPLETED"
+                lines.append(f"{label}: {' & '.join(part.get('batters', []))}: {part.get('runs',0)} runs ({part.get('balls',0)} balls)")
         self.text_popup("Full match history", "\n".join(lines))
 
     def export_pdf(self):
@@ -720,31 +768,44 @@ class CricketScorerAndroid(App):
                 innings[-1] = current
 
             filename = "Cricket_Scorecard_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".pdf"
-            saved_paths = []
-            # Preferred: public Downloads folder on Android (requires storage permission).
-            try:
-                from android.storage import primary_external_storage_path
-                downloads = os.path.join(primary_external_storage_path(), "Download")
-                os.makedirs(downloads, exist_ok=True)
-                public_path = os.path.join(downloads, filename)
-                write_professional_scorecard_pdf(public_path, self.match, innings)
-                if os.path.isfile(public_path) and os.path.getsize(public_path) > 300:
-                    saved_paths.append(public_path)
-            except Exception as external_error:
-                print("Public Downloads save unavailable:", repr(external_error))
-
-            # Always keep a private copy as a fallback and as a reliable app backup.
             os.makedirs(self.user_data_dir, exist_ok=True)
             private_path = os.path.join(self.user_data_dir, filename)
-            if not saved_paths:
-                write_professional_scorecard_pdf(private_path, self.match, innings)
-                if not os.path.isfile(private_path) or os.path.getsize(private_path) < 300:
-                    raise IOError("PDF file could not be created.")
-                saved_paths.append(private_path)
+            write_professional_scorecard_pdf(private_path, self.match, innings)
+            if not os.path.isfile(private_path) or os.path.getsize(private_path) < 300:
+                raise IOError("PDF was not created correctly in app storage.")
 
-            location = saved_paths[0]
-            self.popup_message("PDF SAVED", "Professional scorecard PDF created successfully.\\n\\n"
-                                + filename + "\\n\\nLocation:\\n" + location)
+            public_saved = False
+            public_error = ""
+            try:
+                from jnius import autoclass
+                PythonActivity = autoclass("org.kivy.android.PythonActivity")
+                ContentValues = autoclass("android.content.ContentValues")
+                Downloads = autoclass("android.provider.MediaStore$Downloads")
+                activity = PythonActivity.mActivity
+                values = ContentValues()
+                values.put("display_name", filename)
+                values.put("mime_type", "application/pdf")
+                values.put("relative_path", "Download/Cricket Scorer")
+                resolver = activity.getContentResolver()
+                uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
+                if uri is None:
+                    raise IOError("Android did not create a Downloads file entry.")
+                stream = resolver.openOutputStream(uri)
+                if stream is None:
+                    raise IOError("Could not open the Android Downloads file.")
+                with open(private_path, "rb") as pdf_file:
+                    stream.write(bytearray(pdf_file.read()))
+                stream.flush()
+                stream.close()
+                public_saved = True
+            except Exception as media_error:
+                public_error = f"{type(media_error).__name__}: {media_error}"
+                print("MediaStore PDF export failed:", repr(media_error))
+
+            if public_saved:
+                self.popup_message("PDF SAVED", "Professional scorecard saved in:\nDownloads / Cricket Scorer\n\n" + filename)
+            else:
+                self.popup_message("PDF SAVED IN APP", "PDF was created successfully, but Android did not allow saving to Downloads.\n\nFile: " + filename + "\n\nApp storage copy is saved.\nDetails: " + public_error)
         except Exception as exc:
             try:
                 self.popup_message("PDF EXPORT ERROR", f"{type(exc).__name__}: {exc}")
