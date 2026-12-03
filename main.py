@@ -13,6 +13,7 @@ from kivy.uix.textinput import TextInput
 from kivy.uix.popup import Popup
 from kivy.uix.spinner import Spinner
 from kivy.uix.widget import Widget
+from kivy.uix.image import Image
 
 # PDF export uses a small built-in PDF writer (no external ReportLab download needed).
 def write_professional_scorecard_pdf(path, match, innings):
@@ -199,6 +200,7 @@ class CricketScorerAndroid(App):
 
     def build(self):
         Window.clearcolor = BG
+        self.icon = os.path.join(os.path.dirname(__file__), "cricket_logo.png")
         self.match = None
         self.data = None
         self.undo_stack = []
@@ -223,10 +225,16 @@ class CricketScorerAndroid(App):
         return b
 
     def field(self, hint, value=""):
-        return TextInput(hint_text=hint, text=str(value), multiline=False,
-                         size_hint_y=None, height=dp(48), font_size=dp(16),
-                         padding=(dp(10), dp(12)), background_color=PANEL,
-                         foreground_color=WHITE, cursor_color=GOLD)
+        # Disable Kivy's implicit focus chain. Android IMEs can otherwise move
+        # focus twice and make the previous field appear to receive new text.
+        w = TextInput(hint_text=hint, text=str(value), multiline=False,
+                      size_hint_y=None, height=dp(48), font_size=dp(16),
+                      padding=(dp(10), dp(12)), background_color=PANEL,
+                      foreground_color=WHITE, cursor_color=GOLD,
+                      input_type="text", write_tab=False)
+        w.focus_next = None
+        w.focus_previous = None
+        return w
 
     def reset(self):
         if getattr(self, "_live_clock_event", None):
@@ -243,6 +251,11 @@ class CricketScorerAndroid(App):
         return body
 
     def header(self, body, title="CRICKET SCORER"):
+        logo_path = os.path.join(os.path.dirname(__file__), "cricket_logo.png")
+        if os.path.exists(logo_path):
+            logo = Image(source=logo_path, size_hint_y=None, height=dp(112),
+                         allow_stretch=True, keep_ratio=True)
+            body.add_widget(logo)
         body.add_widget(self.label(title, 24, GOLD, 42))
 
     def home(self):
@@ -256,13 +269,17 @@ class CricketScorerAndroid(App):
         self.date = self.field("Match date (YYYY-MM-DD)", datetime.now().strftime("%Y-%m-%d"))
         self.ground = self.field("Ground name")
         fields = (self.team1, self.team2, self.overs, self.date, self.ground)
-        # Use Kivy's native focus chain only. Binding on_text_validate as well
-        # caused Android to advance focus twice, making text appear in the
-        # adjacent field while typing.
+        # Fully manual focus navigation: no implicit Kivy focus_next chain.
+        # This avoids Android IME focus being advanced twice between rows.
         for i, w in enumerate(fields):
-            w.focus_next = fields[i + 1] if i + 1 < len(fields) else None
-            w.focus_previous = fields[i - 1] if i > 0 else None
+            w.focus_next = None
+            w.focus_previous = None
             w.write_tab = False
+            if i < len(fields) - 1:
+                nxt = fields[i + 1]
+                w.bind(on_text_validate=lambda instance, target=nxt: self._focus_field(target))
+            else:
+                w.bind(on_text_validate=lambda instance: setattr(instance, "focus", False))
             body.add_widget(w)
         self.league = Spinner(text="League Match", values=("League Match","Knockout","Quarter Final","Semi Final","Final","Friendly","Practice Match"),
                               size_hint_y=None, height=dp(48))
@@ -274,6 +291,11 @@ class CricketScorerAndroid(App):
         body.add_widget(self.btn("MATCH HISTORY / SEARCH", self.history))
         body.add_widget(self.btn("EXIT APP", self.confirm_exit, (0.60,0.12,0.12,1)))
         body.add_widget(self.label("Offline • Autosave enabled • Two innings", 12, GOLD, 30))
+
+    def _focus_field(self, target):
+        def move(_dt):
+            target.focus = True
+        Clock.schedule_once(move, 0.12)
 
     def confirm_exit(self):
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
@@ -806,12 +828,19 @@ class CricketScorerAndroid(App):
         box=BoxLayout(orientation="vertical",padding=dp(10),spacing=dp(8))
         search=self.field("Search team, date, ground or result")
         box.add_widget(search)
-        status=self.label("",12,GOLD,24)
+        status=self.label("Tap DELETE, then confirm on the same row.",12,GOLD,30)
         results=BoxLayout(orientation="vertical",size_hint_y=None,spacing=dp(5))
         results.bind(minimum_height=results.setter("height"))
         sc=ScrollView();sc.add_widget(results);box.add_widget(sc)
         box.add_widget(status)
         pop=Popup(title="MATCH HISTORY / SEARCH",content=box,size_hint=(.96,.88))
+        armed = {"key": None}
+
+        def record_key(rec):
+            m=rec.get("match",{})
+            mid=m.get("match_id")
+            return ("id", str(mid)) if mid is not None else ("saved", str(rec.get("saved_at", "")), json.dumps(m, sort_keys=True, ensure_ascii=False))
+
         def populate(*_):
             results.clear_widgets()
             q=search.text.casefold().strip()
@@ -822,47 +851,49 @@ class CricketScorerAndroid(App):
                 row=BoxLayout(orientation="horizontal",size_hint_y=None,height=dp(62),spacing=dp(4))
                 row.add_widget(self.btn(f"{m.get('match_date','')} | {teams}\n{m.get('ground','')} | {m.get('result','In progress')}",lambda r=rec:self.open_history_record(r,pop),PANEL,62))
                 row.add_widget(self.btn("VIEW\nSCORECARD",lambda r=rec:self.open_history_scorecard(r,pop),GREEN,62))
-                row.add_widget(self.btn("DELETE",lambda r=rec:self.confirm_delete_history(r,pop,records,populate,status), (0.60,0.10,0.10,1),62))
+                key=record_key(rec)
+                is_armed = armed["key"] == key
+                delete_label = "CONFIRM?" if is_armed else "DELETE"
+                delete_color = (0.78,0.05,0.05,1) if is_armed else (0.60,0.10,0.10,1)
+                row.add_widget(self.btn(delete_label,lambda r=rec,k=key:self.delete_history_record(r,k,records,armed,populate,status),delete_color,62))
                 results.add_widget(row)
+
         search.bind(text=populate);populate()
         box.add_widget(self.btn("CLOSE",pop.dismiss,GREEN))
         pop.open()
 
-    def confirm_delete_history(self, rec, history_popup, records_view, refresh_callback, status_label):
-        box=BoxLayout(orientation="vertical",padding=dp(12),spacing=dp(10))
-        box.add_widget(self.label("Permanently delete this match from history?",15,WHITE))
-        confirm=Popup(title="Delete match?",content=box,size_hint=(.9,.42))
-        actions=BoxLayout(orientation="horizontal",size_hint_y=None,height=dp(48),spacing=dp(8))
-        actions.add_widget(self.btn("CANCEL",confirm.dismiss,PANEL))
-        actions.add_widget(self.btn("DELETE",lambda:self.delete_history_record(rec,confirm,records_view,refresh_callback,status_label),(0.65,0.10,0.10,1)))
-        box.add_widget(actions);confirm.open()
-
-    def delete_history_record(self, rec, confirm_popup, records_view, refresh_callback, status_label):
+    def delete_history_record(self, rec, key, records_view, armed, refresh_callback, status_label):
+        # Inline two-tap confirmation avoids nested Android Popup crashes.
+        if armed.get("key") != key:
+            armed["key"] = key
+            status_label.text = "Tap CONFIRM? on this match to delete it."
+            refresh_callback()
+            return
         try:
             target=rec.get("match",{})
             target_id=target.get("match_id")
-            # Prefer a unique match_id; older history records without one are
-            # matched by their saved timestamp and full match payload.
+            current=self.load_history()
             def same_record(item):
                 m=item.get("match",{})
                 if target_id is not None:
-                    return m.get("match_id")==target_id
+                    return str(m.get("match_id")) == str(target_id)
                 return (item.get("saved_at")==rec.get("saved_at") and m==target)
-            updated=[item for item in self.load_history() if not same_record(item)]
-            if len(updated)==len(self.load_history()):
+            updated=[item for item in current if not same_record(item)]
+            if len(updated) == len(current):
                 raise ValueError("Selected match was not found in history.")
-            temp_path=self.history_file+".tmp"
-            with open(temp_path,"w",encoding="utf-8") as f:
+            # Write the complete updated history before changing the UI list.
+            with open(self.history_file,"w",encoding="utf-8") as f:
                 json.dump(updated,f,ensure_ascii=False,indent=2)
-            os.replace(temp_path,self.history_file)
+                f.flush()
+                os.fsync(f.fileno())
             records_view[:] = updated
-            confirm_popup.dismiss()
+            armed["key"] = None
             refresh_callback()
-            status_label.text="Match successfully deleted from history."
+            status_label.text = "Match successfully deleted from history."
         except Exception as e:
-            try: confirm_popup.dismiss()
-            except Exception: pass
-            status_label.text=f"Delete failed: {e}"
+            armed["key"] = None
+            refresh_callback()
+            status_label.text = "Delete failed: " + str(e)
 
     def open_history_record(self, rec, history_popup):
         # Dismiss the list before opening a detail popup on Android.
