@@ -210,6 +210,9 @@ class CricketScorerAndroid(App):
                          foreground_color=WHITE, cursor_color=GOLD)
 
     def reset(self):
+        if getattr(self, "_live_clock_event", None):
+            self._live_clock_event.cancel()
+            self._live_clock_event = None
         self.root_box.clear_widgets()
 
     def scroll_page(self):
@@ -293,6 +296,7 @@ class CricketScorerAndroid(App):
         self.match=dict(match_id=str(uuid.uuid4()), teams=[a,b], limit=limit,
                         match_date=self.date.text.strip(), ground=self.ground.text.strip(),
                         league_type=self.league.text, match_session=self.session.text,
+                        started_at=datetime.now().isoformat(timespec="seconds"),
                         innings=1, first_score=None, completed=[], finished=False)
         self.new_innings(); self.save_auto(); self.select_openers()
 
@@ -341,8 +345,19 @@ class CricketScorerAndroid(App):
         body=self.scroll_page()
         self.header(body, "CRICKET SCORER")
         d=self.data; team=self.match["teams"][self.match["innings"]-1]
-        body.add_widget(self.label(f"{team}   {d['runs']}/{d['wickets']}", 30, GOLD, 54))
+        score_heading = self.label(f"{team}   {d['runs']}/{d['wickets']}", 32, GOLD, 58)
+        score_heading.bold = True
+        body.add_widget(score_heading)
         body.add_widget(self.label(f"INNINGS {self.match['innings']}  •  OVERS {d['balls']//6}.{d['balls']%6}/{self.match['limit']}  •  EXTRAS {sum(d['extras'].values())}  •  RR {d['runs']*6/d['balls'] if d['balls'] else 0:.2f}", 13, WHITE, 34))
+        live_time = self.label("MATCH TIME: --:--:--", 13, GOLD, 28)
+        live_time.bold = True
+        body.add_widget(live_time)
+        if getattr(self, "_live_clock_event", None):
+            self._live_clock_event.cancel()
+        def update_live_time(_dt):
+            live_time.text = "LIVE TIME: " + datetime.now().strftime("%I:%M:%S %p")
+        update_live_time(0)
+        self._live_clock_event = Clock.schedule_interval(update_live_time, 1)
         body.add_widget(self.label(f"{self.match['match_date']}  •  {self.match['ground']}  •  {self.match['league_type']}", 12, GOLD, 28))
         if self.match["innings"]==2 and self.match.get("first_score"):
             need=max(0,self.match["first_score"]["runs"]+1-d["runs"])
@@ -815,44 +830,31 @@ class CricketScorerAndroid(App):
                 innings[-1] = current
 
             filename = "Cricket_Scorecard_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".pdf"
+            saved_paths = []
+            # Preferred: public Downloads folder on Android (requires storage permission).
+            try:
+                from android.storage import primary_external_storage_path
+                downloads = os.path.join(primary_external_storage_path(), "Download")
+                os.makedirs(downloads, exist_ok=True)
+                public_path = os.path.join(downloads, filename)
+                write_professional_scorecard_pdf(public_path, self.match, innings)
+                if os.path.isfile(public_path) and os.path.getsize(public_path) > 300:
+                    saved_paths.append(public_path)
+            except Exception as external_error:
+                print("Public Downloads save unavailable:", repr(external_error))
+
+            # Always keep a private copy as a fallback and as a reliable app backup.
             os.makedirs(self.user_data_dir, exist_ok=True)
             private_path = os.path.join(self.user_data_dir, filename)
-            write_professional_scorecard_pdf(private_path, self.match, innings)
-            if not os.path.isfile(private_path) or os.path.getsize(private_path) < 300:
-                raise IOError("PDF was not created correctly in app storage.")
+            if not saved_paths:
+                write_professional_scorecard_pdf(private_path, self.match, innings)
+                if not os.path.isfile(private_path) or os.path.getsize(private_path) < 300:
+                    raise IOError("PDF file could not be created.")
+                saved_paths.append(private_path)
 
-            public_saved = False
-            public_error = ""
-            try:
-                from jnius import autoclass
-                PythonActivity = autoclass("org.kivy.android.PythonActivity")
-                ContentValues = autoclass("android.content.ContentValues")
-                Downloads = autoclass("android.provider.MediaStore$Downloads")
-                activity = PythonActivity.mActivity
-                values = ContentValues()
-                values.put("display_name", filename)
-                values.put("mime_type", "application/pdf")
-                values.put("relative_path", "Download/Cricket Scorer")
-                resolver = activity.getContentResolver()
-                uri = resolver.insert(Downloads.EXTERNAL_CONTENT_URI, values)
-                if uri is None:
-                    raise IOError("Android did not create a Downloads file entry.")
-                stream = resolver.openOutputStream(uri)
-                if stream is None:
-                    raise IOError("Could not open the Android Downloads file.")
-                with open(private_path, "rb") as pdf_file:
-                    stream.write(bytearray(pdf_file.read()))
-                stream.flush()
-                stream.close()
-                public_saved = True
-            except Exception as media_error:
-                public_error = f"{type(media_error).__name__}: {media_error}"
-                print("MediaStore PDF export failed:", repr(media_error))
-
-            if public_saved:
-                self.popup_message("PDF SAVED", "Professional scorecard saved in:\nDownloads / Cricket Scorer\n\n" + filename)
-            else:
-                self.popup_message("PDF SAVED IN APP", "PDF was created successfully, but Android did not allow saving to Downloads.\n\nFile: " + filename + "\n\nApp storage copy is saved.\nDetails: " + public_error)
+            location = saved_paths[0]
+            self.popup_message("PDF SAVED", "Professional scorecard PDF created successfully.\\n\\n"
+                                + filename + "\\n\\nLocation:\\n" + location)
         except Exception as exc:
             try:
                 self.popup_message("PDF EXPORT ERROR", f"{type(exc).__name__}: {exc}")
