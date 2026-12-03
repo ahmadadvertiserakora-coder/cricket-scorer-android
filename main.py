@@ -55,24 +55,26 @@ def write_professional_scorecard_pdf(path, match, innings):
 
     def section(title):
         nonlocal y
-        ensure(34)
-        raw("0.91 0.95 0.97 rg 32 " + str(y-5) + " 531 20 re f")
-        text_at(40, y, title.upper(), 10, True, (0.05, 0.28, 0.40))
+        ensure(32)
+        # Draw the band wholly below the previous row baseline to avoid covering text.
+        raw("0.91 0.95 0.97 rg 32 " + str(y-7) + " 531 15 re f")
+        text_at(40, y-3, title.upper(), 9, True, (0.05, 0.28, 0.40))
         y -= 27
 
     def row(value, size=8, bold=False, indent=40):
         nonlocal y
         wrapped = textwrap.wrap(str(value), width=100) or [""]
         for part in wrapped:
-            ensure(14)
+            ensure(18)
             text_at(indent, y, part, size, bold)
-            y -= 12
+            y -= 13
 
     new_page()
     teams = match.get("teams", ["Team A", "Team B"])
+    row("LIVE TIME: " + datetime.now().strftime("%I:%M:%S %p"), 9, True)
+    row("DATE: " + str(match.get("match_date", "")) + "     GROUND: " + str(match.get("ground", "")) + "     TYPE: " + str(match.get("league_type", "")))
     row("MATCH: " + " vs ".join(teams), 11, True)
-    row("DATE: " + str(match.get("match_date", "")) + "     GROUND: " + str(match.get("ground", "")))
-    row("TYPE: " + str(match.get("league_type", "")) + "     SESSION: " + str(match.get("session", "")))
+    row("SESSION: " + str(match.get("session", match.get("match_session", ""))))
     row("RESULT: " + str(match.get("result", "In progress")), 10, True)
     y -= 5
     line(32, y, 563, (0.12, 0.55, 0.68), 1.4)
@@ -236,7 +238,11 @@ class CricketScorerAndroid(App):
         self.overs = self.field("Overs per innings", "10")
         self.date = self.field("Match date (YYYY-MM-DD)", datetime.now().strftime("%Y-%m-%d"))
         self.ground = self.field("Ground name")
-        for w in (self.team1, self.team2, self.overs, self.date, self.ground):
+        fields = (self.team1, self.team2, self.overs, self.date, self.ground)
+        for i, w in enumerate(fields):
+            if i + 1 < len(fields):
+                w.focus_next = fields[i + 1]
+            w.bind(on_text_validate=lambda inst, nxt=(fields[i + 1] if i + 1 < len(fields) else None): setattr(nxt, "focus", True) if nxt else setattr(inst, "focus", False))
             body.add_widget(w)
         self.league = Spinner(text="League Match", values=("League Match","Knockout","Quarter Final","Semi Final","Final","Friendly","Practice Match"),
                               size_hint_y=None, height=dp(48))
@@ -347,9 +353,7 @@ class CricketScorerAndroid(App):
         d=self.data; team=self.match["teams"][self.match["innings"]-1]
         score_heading = self.label(f"{team}   {d['runs']}/{d['wickets']}", 32, GOLD, 58)
         score_heading.bold = True
-        body.add_widget(score_heading)
-        body.add_widget(self.label(f"INNINGS {self.match['innings']}  •  OVERS {d['balls']//6}.{d['balls']%6}/{self.match['limit']}  •  EXTRAS {sum(d['extras'].values())}  •  RR {d['runs']*6/d['balls'] if d['balls'] else 0:.2f}", 13, WHITE, 34))
-        live_time = self.label("MATCH TIME: --:--:--", 13, GOLD, 28)
+        live_time = self.label("LIVE TIME: --:--:--", 14, GOLD, 30)
         live_time.bold = True
         body.add_widget(live_time)
         if getattr(self, "_live_clock_event", None):
@@ -358,13 +362,17 @@ class CricketScorerAndroid(App):
             live_time.text = "LIVE TIME: " + datetime.now().strftime("%I:%M:%S %p")
         update_live_time(0)
         self._live_clock_event = Clock.schedule_interval(update_live_time, 1)
-        body.add_widget(self.label(f"{self.match['match_date']}  •  {self.match['ground']}  •  {self.match['league_type']}", 12, GOLD, 28))
+        body.add_widget(self.label(f"DATE: {self.match['match_date']}   •   GROUND: {self.match['ground']}   •   TYPE: {self.match['league_type']}", 11, WHITE, 34))
+        body.add_widget(score_heading)
+        body.add_widget(self.label(f"INNINGS {self.match['innings']}  •  OVERS {d['balls']//6}.{d['balls']%6}/{self.match['limit']}  •  EXTRAS {sum(d['extras'].values())}  •  RR {d['runs']*6/d['balls'] if d['balls'] else 0:.2f}", 13, WHITE, 34))
         if self.match["innings"]==2 and self.match.get("first_score"):
             need=max(0,self.match["first_score"]["runs"]+1-d["runs"])
             left=max(0,self.match["limit"]*6-d["balls"])
             body.add_widget(self.label(f"TARGET {self.match['first_score']['runs']+1}  •  NEED {need} OFF {left} BALLS", 15, GOLD, 32))
-        body.add_widget(self.label(f"STRIKER: {d['striker']}  ({d['bats'][d['striker']]['runs']}*)", 17, GREEN, 36))
-        body.add_widget(self.label(f"NON-STRIKER: {d['non']}  ({d['bats'][d['non']]['runs']})", 16, BLUE, 34))
+        striker_label = self.label(f"★ STRIKER: {d['striker']}  ({d['bats'][d['striker']]['runs']}*)", 19, GOLD, 42)
+        striker_label.bold = True
+        body.add_widget(striker_label)
+        body.add_widget(self.label(f"NON-STRIKER: {d['non']}  ({d['bats'][d['non']]['runs']})", 16, BLUE, 36))
         bw=d.get("bowler")
         if bw:
             bs=d["bowls"][bw]
@@ -390,11 +398,45 @@ class CricketScorerAndroid(App):
                         ("MATCH HISTORY",self.history),("MAIN MENU",self.home)]:
             g.add_widget(self.btn(text,fn,GREEN if text=="END INNINGS" else PANEL,50))
         body.add_widget(g)
-        body.add_widget(self.label("CURRENT OVER: "+"  ".join(d.get("current_over",[])),12,GOLD,34))
+        actions = GridLayout(cols=2, spacing=dp(6), size_hint_y=None, height=dp(52))
+        actions.add_widget(self.btn("CANCEL MATCH", self.confirm_cancel_match, (0.58,0.16,0.18,1), 48))
+        actions.add_widget(self.btn("EXIT APP", self.confirm_exit_app, (0.30,0.32,0.36,1), 48))
+        body.add_widget(actions)
+        over_label = self.label("CURRENT OVER: " + ("  ".join(d.get("current_over",[])) or "No ball yet"), 12, GOLD, 42)
+        over_label.halign = "left"
+        body.add_widget(over_label)
         live_pair = d.get("partnership", {}).get("batters", [])
         live_pair_text = " & ".join(live_pair) if live_pair else "Waiting for batters"
         live_part = d.get("partnership", {})
-        body.add_widget(self.label(f"CURRENT PARTNERSHIP: {live_pair_text}  |  {live_part.get('runs',0)} runs / {live_part.get('balls',0)} balls",12,WHITE,34))
+        partnership_label = self.label(f"CURRENT PARTNERSHIP: {live_pair_text}  |  {live_part.get('runs',0)} runs / {live_part.get('balls',0)} balls", 12, WHITE, 48)
+        partnership_label.halign = "left"
+        body.add_widget(partnership_label)
+
+    def confirm_exit_app(self):
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+        box.add_widget(self.label("Exit Cricket Scorer? Your current match is autosaved and can be resumed later.", 14, WHITE))
+        pop = Popup(title="EXIT APP", content=box, size_hint=(.9,.42))
+        box.add_widget(self.btn("EXIT NOW", lambda: (pop.dismiss(), App.get_running_app().stop()), GREEN))
+        box.add_widget(self.btn("CANCEL", pop.dismiss, PANEL))
+        pop.open()
+
+    def confirm_cancel_match(self):
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+        box.add_widget(self.label("Cancel this match and discard its current unsaved progress? This cannot be undone. Previous match history will remain.", 14, WHITE))
+        pop = Popup(title="CANCEL MATCH", content=box, size_hint=(.92,.48))
+        def discard():
+            pop.dismiss()
+            try:
+                if os.path.exists(self.autosave): os.remove(self.autosave)
+            except Exception as exc:
+                print("Autosave cleanup failed:", repr(exc))
+            self.match = None
+            self.data = None
+            self.undo_stack = []
+            self.home()
+        box.add_widget(self.btn("YES, CANCEL MATCH", discard, (0.58,0.16,0.18,1)))
+        box.add_widget(self.btn("KEEP MATCH", pop.dismiss, PANEL))
+        pop.open()
 
     def ready(self):
         d=self.data
