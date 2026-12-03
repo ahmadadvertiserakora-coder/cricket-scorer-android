@@ -13,7 +13,6 @@ from kivy.uix.textinput import TextInput
 from kivy.uix.popup import Popup
 from kivy.uix.spinner import Spinner
 from kivy.uix.widget import Widget
-from kivy.uix.image import Image
 
 # PDF export uses a small built-in PDF writer (no external ReportLab download needed).
 def write_professional_scorecard_pdf(path, match, innings):
@@ -251,11 +250,8 @@ class CricketScorerAndroid(App):
         return body
 
     def header(self, body, title="CRICKET SCORER"):
-        logo_path = os.path.join(os.path.dirname(__file__), "cricket_logo.png")
-        if os.path.exists(logo_path):
-            logo = Image(source=logo_path, size_hint_y=None, height=dp(112),
-                         allow_stretch=True, keep_ratio=True)
-            body.add_widget(logo)
+        # The cricket logo is intentionally used only as the Android launcher
+        # icon (self.icon). Do not show it inside the app screens.
         body.add_widget(self.label(title, 24, GOLD, 42))
 
     def home(self):
@@ -269,17 +265,17 @@ class CricketScorerAndroid(App):
         self.date = self.field("Match date (YYYY-MM-DD)", datetime.now().strftime("%Y-%m-%d"))
         self.ground = self.field("Ground name")
         fields = (self.team1, self.team2, self.overs, self.date, self.ground)
-        # Fully manual focus navigation: no implicit Kivy focus_next chain.
-        # This avoids Android IME focus being advanced twice between rows.
+        # Explicit, deterministic Android IME hand-off.  Each field knows its
+        # exact successor; no automatic/implicit traversal is allowed.
         for i, w in enumerate(fields):
-            w.focus_next = None
-            w.focus_previous = None
             w.write_tab = False
+            w.focus_previous = fields[i - 1] if i > 0 else None
+            w.focus_next = fields[i + 1] if i < len(fields) - 1 else None
             if i < len(fields) - 1:
                 nxt = fields[i + 1]
-                w.bind(on_text_validate=lambda instance, target=nxt: self._focus_field(target))
+                w.bind(on_text_validate=lambda instance, target=nxt: self._focus_field(instance, target))
             else:
-                w.bind(on_text_validate=lambda instance: setattr(instance, "focus", False))
+                w.bind(on_text_validate=lambda instance: self._finish_field(instance))
             body.add_widget(w)
         self.league = Spinner(text="League Match", values=("League Match","Knockout","Quarter Final","Semi Final","Final","Friendly","Practice Match"),
                               size_hint_y=None, height=dp(48))
@@ -292,10 +288,17 @@ class CricketScorerAndroid(App):
         body.add_widget(self.btn("EXIT APP", self.confirm_exit, (0.60,0.12,0.12,1)))
         body.add_widget(self.label("Offline • Autosave enabled • Two innings", 12, GOLD, 30))
 
-    def _focus_field(self, target):
+    def _focus_field(self, current, target):
+        # Clear the old TextInput before focusing the next one.  The short
+        # delay lets Android finish the current IME editor action first.
+        current.focus = False
         def move(_dt):
             target.focus = True
-        Clock.schedule_once(move, 0.12)
+            target.cursor = (len(target.text), 0)
+        Clock.schedule_once(move, 0.30)
+
+    def _finish_field(self, current):
+        current.focus = False
 
     def confirm_exit(self):
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
