@@ -256,10 +256,13 @@ class CricketScorerAndroid(App):
         self.date = self.field("Match date (YYYY-MM-DD)", datetime.now().strftime("%Y-%m-%d"))
         self.ground = self.field("Ground name")
         fields = (self.team1, self.team2, self.overs, self.date, self.ground)
+        # Use Kivy's native focus chain only. Binding on_text_validate as well
+        # caused Android to advance focus twice, making text appear in the
+        # adjacent field while typing.
         for i, w in enumerate(fields):
-            if i + 1 < len(fields):
-                w.focus_next = fields[i + 1]
-            w.bind(on_text_validate=lambda inst, nxt=(fields[i + 1] if i + 1 < len(fields) else None): setattr(nxt, "focus", True) if nxt else setattr(inst, "focus", False))
+            w.focus_next = fields[i + 1] if i + 1 < len(fields) else None
+            w.focus_previous = fields[i - 1] if i > 0 else None
+            w.write_tab = False
             body.add_widget(w)
         self.league = Spinner(text="League Match", values=("League Match","Knockout","Quarter Final","Semi Final","Final","Friendly","Practice Match"),
                               size_hint_y=None, height=dp(48))
@@ -799,13 +802,15 @@ class CricketScorerAndroid(App):
                 x=json.load(f);return x if isinstance(x,list) else []
         except Exception:return []
     def history(self):
-        records=self.load_history()
+        records = self.load_history()
         box=BoxLayout(orientation="vertical",padding=dp(10),spacing=dp(8))
         search=self.field("Search team, date, ground or result")
         box.add_widget(search)
+        status=self.label("",12,GOLD,24)
         results=BoxLayout(orientation="vertical",size_hint_y=None,spacing=dp(5))
         results.bind(minimum_height=results.setter("height"))
         sc=ScrollView();sc.add_widget(results);box.add_widget(sc)
+        box.add_widget(status)
         pop=Popup(title="MATCH HISTORY / SEARCH",content=box,size_hint=(.96,.88))
         def populate(*_):
             results.clear_widgets()
@@ -813,39 +818,51 @@ class CricketScorerAndroid(App):
             for rec in records:
                 m=rec.get("match",{}); teams=" vs ".join(m.get("teams",[]))
                 searchable=" ".join([m.get("match_date",""),teams,m.get("ground",""),m.get("result",""),m.get("league_type","")]).casefold()
-                if q and q not in searchable:continue
-                row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(62), spacing=dp(4))
-                row.add_widget(self.btn(f"{m.get('match_date','')} | {teams}\n{m.get('ground','')} | {m.get('result','In progress')}",
-                    lambda r=rec:self.open_history_record(r, pop),PANEL,62))
-                row.add_widget(self.btn("VIEW\nSCORECARD", lambda r=rec:self.open_history_scorecard(r, pop), GREEN, 62))
-                row.add_widget(self.btn("DELETE", lambda r=rec:self.confirm_delete_history(r, pop, populate), (0.60,0.10,0.10,1), 62))
+                if q and q not in searchable: continue
+                row=BoxLayout(orientation="horizontal",size_hint_y=None,height=dp(62),spacing=dp(4))
+                row.add_widget(self.btn(f"{m.get('match_date','')} | {teams}\n{m.get('ground','')} | {m.get('result','In progress')}",lambda r=rec:self.open_history_record(r,pop),PANEL,62))
+                row.add_widget(self.btn("VIEW\nSCORECARD",lambda r=rec:self.open_history_scorecard(r,pop),GREEN,62))
+                row.add_widget(self.btn("DELETE",lambda r=rec:self.confirm_delete_history(r,pop,records,populate,status), (0.60,0.10,0.10,1),62))
                 results.add_widget(row)
         search.bind(text=populate);populate()
         box.add_widget(self.btn("CLOSE",pop.dismiss,GREEN))
         pop.open()
-    def confirm_delete_history(self, rec, history_popup, refresh_callback):
-        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
-        box.add_widget(self.label("Permanently delete this match from history?", 15, WHITE))
-        confirm = Popup(title="Delete match?", content=box, size_hint=(.9,.42))
-        actions = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(48), spacing=dp(8))
-        actions.add_widget(self.btn("CANCEL", confirm.dismiss, PANEL))
-        actions.add_widget(self.btn("DELETE", lambda:self.delete_history_record(rec, confirm, refresh_callback), (0.65,0.10,0.10,1)))
-        box.add_widget(actions)
-        confirm.open()
 
-    def delete_history_record(self, rec, confirm_popup, refresh_callback):
-        target_id = rec.get("match", {}).get("match_id")
-        records = self.load_history()
-        updated = [item for item in records if item.get("match", {}).get("match_id") != target_id]
+    def confirm_delete_history(self, rec, history_popup, records_view, refresh_callback, status_label):
+        box=BoxLayout(orientation="vertical",padding=dp(12),spacing=dp(10))
+        box.add_widget(self.label("Permanently delete this match from history?",15,WHITE))
+        confirm=Popup(title="Delete match?",content=box,size_hint=(.9,.42))
+        actions=BoxLayout(orientation="horizontal",size_hint_y=None,height=dp(48),spacing=dp(8))
+        actions.add_widget(self.btn("CANCEL",confirm.dismiss,PANEL))
+        actions.add_widget(self.btn("DELETE",lambda:self.delete_history_record(rec,confirm,records_view,refresh_callback,status_label),(0.65,0.10,0.10,1)))
+        box.add_widget(actions);confirm.open()
+
+    def delete_history_record(self, rec, confirm_popup, records_view, refresh_callback, status_label):
         try:
-            with open(self.history_file, "w", encoding="utf-8") as f:
-                json.dump(updated, f, ensure_ascii=False, indent=2)
+            target=rec.get("match",{})
+            target_id=target.get("match_id")
+            # Prefer a unique match_id; older history records without one are
+            # matched by their saved timestamp and full match payload.
+            def same_record(item):
+                m=item.get("match",{})
+                if target_id is not None:
+                    return m.get("match_id")==target_id
+                return (item.get("saved_at")==rec.get("saved_at") and m==target)
+            updated=[item for item in self.load_history() if not same_record(item)]
+            if len(updated)==len(self.load_history()):
+                raise ValueError("Selected match was not found in history.")
+            temp_path=self.history_file+".tmp"
+            with open(temp_path,"w",encoding="utf-8") as f:
+                json.dump(updated,f,ensure_ascii=False,indent=2)
+            os.replace(temp_path,self.history_file)
+            records_view[:] = updated
             confirm_popup.dismiss()
             refresh_callback()
-            self.popup_message("History", "Selected match deleted from history.")
+            status_label.text="Match successfully deleted from history."
         except Exception as e:
-            confirm_popup.dismiss()
-            self.popup_message("Delete error", str(e))
+            try: confirm_popup.dismiss()
+            except Exception: pass
+            status_label.text=f"Delete failed: {e}"
 
     def open_history_record(self, rec, history_popup):
         # Dismiss the list before opening a detail popup on Android.
