@@ -69,6 +69,21 @@ def write_professional_scorecard_pdf(path, match, innings):
             text_at(indent, y, part, size, bold)
             y -= 13
 
+    def table_header(labels, xs):
+        nonlocal y
+        ensure(24)
+        for label, x in zip(labels, xs):
+            text_at(x, y, label, 8, True, (0.05, 0.28, 0.40))
+        line(40, y-5, 555)
+        y -= 17
+
+    def table_data(values, xs, size=8):
+        nonlocal y
+        ensure(19)
+        for value, x in zip(values, xs):
+            text_at(x, y, str(value), size, False)
+        y -= 14
+
     new_page()
     teams = match.get("teams", ["Team A", "Team B"])
     row("LIVE TIME: " + datetime.now().strftime("%I:%M:%S %p"), 9, True)
@@ -86,18 +101,20 @@ def write_professional_scorecard_pdf(path, match, innings):
         overs = f"{inn.get('balls',0)//6}.{inn.get('balls',0)%6}"
         row(f"TOTAL  {inn.get('runs',0)}/{inn.get('wickets',0)}     OVERS  {overs}     RUN RATE  {(inn.get('runs',0)*6/inn.get('balls',1)):.2f}", 10, True)
         section("Batting")
-        row("BATSMAN                                      R       B      4s     6s      STATUS", 8, True)
-        line(40, y+4, 555); y -= 9
+        bat_x = [40, 245, 292, 335, 378, 425]
+        table_header(["BATSMAN", "R", "B", "4s", "6s", "STATUS"], bat_x)
         for name, st in inn.get("bats", {}).items():
             status = st.get("dismissal") if st.get("out") else "Not out"
-            row(f"{name[:30]:30} {st.get('runs',0):>5} {st.get('balls',0):>6} {st.get('fours',0):>6} {st.get('sixes',0):>6}   {status}", 8)
+            table_data([str(name)[:27], st.get("runs",0), st.get("balls",0),
+                        st.get("fours",0), st.get("sixes",0), str(status)[:22]], bat_x)
         extras = inn.get("extras", {})
         row("EXTRAS: " + "   ".join(f"{k} {v}" for k, v in extras.items()) + f"     TOTAL EXTRAS: {sum(extras.values())}", 8, True)
         section("Bowling")
-        row("BOWLER                                      O       M      R      W     DOTS", 8, True)
-        line(40, y+4, 555); y -= 9
+        bowl_x = [40, 245, 292, 335, 378, 425]
+        table_header(["BOWLER", "O", "M", "R", "W", "DOTS"], bowl_x)
         for name, st in inn.get("bowls", {}).items():
-            row(f"{name[:30]:30} {st.get('balls',0)//6}.{st.get('balls',0)%6:1} {st.get('maidens',0):>6} {st.get('runs',0):>6} {st.get('wickets',0):>6} {st.get('dots',0):>7}", 8)
+            table_data([str(name)[:27], f"{st.get('balls',0)//6}.{st.get('balls',0)%6}",
+                        st.get("maidens",0), st.get("runs",0), st.get("wickets",0), st.get("dots",0)], bowl_x)
         section("Partnerships")
         partnership_rows = list(inn.get("partnerships", []))
         active_partnership = inn.get("partnership", {})
@@ -252,7 +269,23 @@ class CricketScorerAndroid(App):
         body.add_widget(self.btn("START NEW MATCH", self.start_match, GREEN, 56))
         body.add_widget(self.btn("RESUME SAVED MATCH", self.resume_match))
         body.add_widget(self.btn("MATCH HISTORY / SEARCH", self.history))
+        body.add_widget(self.btn("EXIT APP", self.confirm_exit, (0.60,0.12,0.12,1)))
         body.add_widget(self.label("Offline • Autosave enabled • Two innings", 12, GOLD, 30))
+
+    def confirm_exit(self):
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+        box.add_widget(self.label("Are you sure you want to close Cricket Scorer?", 15, WHITE))
+        pop = Popup(title="EXIT APP", content=box, size_hint=(.90,.38), auto_dismiss=False)
+        actions = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(48), spacing=dp(8))
+        actions.add_widget(self.btn("CANCEL", pop.dismiss, PANEL))
+        def exit_now():
+            if self.match and self.data is not None:
+                self.save_auto()
+            pop.dismiss()
+            self.stop()
+        actions.add_widget(self.btn("EXIT", exit_now, (0.60,0.12,0.12,1)))
+        box.add_widget(actions)
+        pop.open()
 
     def popup_message(self, title, msg):
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
@@ -781,9 +814,10 @@ class CricketScorerAndroid(App):
                 m=rec.get("match",{}); teams=" vs ".join(m.get("teams",[]))
                 searchable=" ".join([m.get("match_date",""),teams,m.get("ground",""),m.get("result",""),m.get("league_type","")]).casefold()
                 if q and q not in searchable:continue
-                row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(62), spacing=dp(5))
+                row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(62), spacing=dp(4))
                 row.add_widget(self.btn(f"{m.get('match_date','')} | {teams}\n{m.get('ground','')} | {m.get('result','In progress')}",
                     lambda r=rec:self.open_history_record(r, pop),PANEL,62))
+                row.add_widget(self.btn("VIEW\nSCORECARD", lambda r=rec:self.open_history_scorecard(r, pop), GREEN, 62))
                 row.add_widget(self.btn("DELETE", lambda r=rec:self.confirm_delete_history(r, pop, populate), (0.60,0.10,0.10,1), 62))
                 results.add_widget(row)
         search.bind(text=populate);populate()
@@ -817,6 +851,22 @@ class CricketScorerAndroid(App):
         # Dismiss the list before opening a detail popup on Android.
         history_popup.dismiss()
         Clock.schedule_once(lambda _dt: self.show_history_record(rec), 0.20)
+
+    def open_history_scorecard(self, rec, history_popup):
+        history_popup.dismiss()
+        Clock.schedule_once(lambda _dt: self.show_history_scorecard(rec), 0.20)
+
+    def show_history_scorecard(self, rec):
+        saved_match = self.match
+        try:
+            self.match = copy.deepcopy(rec.get("match", {}))
+            innings = self.match.get("completed", [])
+            if not innings:
+                self.popup_message("Scorecard", "This history record has no saved innings details.")
+                return
+            self.scorecard_popup(innings)
+        finally:
+            self.match = saved_match
 
     def text_popup(self, title, text):
         box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
