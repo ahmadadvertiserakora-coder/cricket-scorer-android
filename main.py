@@ -572,13 +572,18 @@ class CricketScorerAndroid(App):
             self.data["pending"]="batter"
         elif rotate:d["striker"],d["non"]=d["non"],d["striker"]
         d["current_over"].append(self.ball_label(kind,total,bat_runs,wicket))
-        if legal and d["balls"]%6==0:
+        over_ended = bool(legal and d["balls"] % 6 == 0)
+        if over_ended:
             if d["over_charged"]==0:bowler["maidens"]+=1
             d["over_details"].append({"over":d["balls"]//6,"bowler":d["bowler"],"balls":d["current_over"][:],"runs":d["over_charged"]})
             d["current_over"]=[]; d["over_charged"]=0
-            d["striker"],d["non"]=d["non"],d["striker"]
+            # Never swap a missing striker after a wicket. The incoming
+            # batter is positioned in _new_batter() after this delivery.
+            if not wicket and d.get("striker") and d.get("non"):
+                d["striker"],d["non"]=d["non"],d["striker"]
             if d["balls"]<self.match["limit"]*6 and d["wickets"]<10:
-                d["pending"]="batter" if wicket else "bowler"; d["bowler"]=None
+                d["pending"]="batter" if wicket else "bowler"
+                d["bowler"]=None
         self.save_auto()
         if self.match["innings"]==2 and d["runs"]>self.match["first_score"]["runs"]:
             self.complete_match(); return
@@ -601,13 +606,27 @@ class CricketScorerAndroid(App):
     def ask_new_batter(self):
         self.ask_text("New batter","Enter incoming batter name",self._new_batter)
     def _new_batter(self,name):
+        name = str(name).strip()
+        if not name:
+            self.ask_new_batter(); return
         if name in self.data["bats"]:
-            self.popup_message("Duplicate","This batter already exists."); return self.ask_new_batter()
-        self.data["bats"][name]=dict(runs=0,balls=0,fours=0,sixes=0,out=False,dismissal="",dismissed_by="")
-        self.data["striker"]=name
-        self.data["partnership"]["batters"]=[name,self.data["non"]]
-        self.data["pending"]=None
-        self.save_auto(); self.score_screen()
+            self.popup_message("Duplicate","Batter already exists."); return self.ask_new_batter()
+        d=self.data
+        d["bats"][name]=dict(runs=0,balls=0,fours=0,sixes=0,out=False,dismissal="",dismissed_by="")
+        over_ended = d.get("balls",0)>0 and d.get("balls",0)%6==0 and d.get("bowler") is None
+        survivor=d.get("non")
+        if over_ended and survivor:
+            # Surviving batter takes strike at the start of the new over.
+            d["striker"],d["non"]=survivor,name
+        else:
+            d["striker"]=name
+        d["partnership"]["batters"]=[x for x in (d.get("striker"),d.get("non")) if x]
+        d["pending"]="bowler" if over_ended else None
+        self.save_auto()
+        if d["pending"]=="bowler":
+            self.select_bowler()
+        else:
+            self.score_screen()
 
     def swap(self):
         self.data["striker"],self.data["non"]=self.data["non"],self.data["striker"]
