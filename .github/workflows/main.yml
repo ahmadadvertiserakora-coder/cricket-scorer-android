@@ -50,3 +50,8 @@ jobs:
           name: Cricket-Scorer-V11-APK
           path: bin/*.apk
           if-no-files-found: error
+          
+      - name: Install Android SDK Build Tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platform-tools" "platforms;android-35"
