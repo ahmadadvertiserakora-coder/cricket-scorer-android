@@ -11,10 +11,11 @@ fullscreen = 0
 icon.filename = %(source.dir)s/cricket_logo.png
 android.api = 35
 android.minapi = 24
+android.build_tools_version = 35.0.0
 p4a.branch = develop
 android.archs = arm64-v8a,armeabi-v7a
 android.accept_sdk_license = True
-android.build_tools_version = 35.0.0
+
 [buildozer]
 log_level = 2
 warn_on_root = 1
