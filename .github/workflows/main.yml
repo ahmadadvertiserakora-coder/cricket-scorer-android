@@ -12,6 +12,11 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -22,19 +27,52 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            python3-pip git zip unzip build-essential autoconf automake \
-            libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev \
-            libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+            git zip unzip build-essential autoconf automake \
+            libtool libltdl-dev pkg-config zlib1g-dev \
+            libncurses5-dev libncursesw5-dev libtinfo6 \
+            cmake libffi-dev libssl-dev
 
       - name: Install Buildozer
         run: |
-          python3 -m pip install --user --upgrade pip
-          python3 -m pip install --user buildozer cython==0.29.36
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          python -m pip install --upgrade pip
+          python -m pip install buildozer cython==0.29.36
+
+      - name: Fix preview Build Tools selection
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import buildozer.targets.android as android
+
+          path = Path(android.__file__)
+          source = path.read_text()
+
+          marker = "# Ignore preview Android build-tools versions"
+
+          if marker not in source:
+              lines = source.splitlines()
+
+              for i, line in enumerate(lines):
+                  if "version = package_name.split(';')[1]" in line:
+                      indent = line[:len(line) - len(line.lstrip())]
+
+                      lines[i+1:i+1] = [
+                          "",
+                          indent + marker,
+                          indent + 'if any(tag in version.lower() for tag in ("rc", "preview", "beta", "alpha")):',
+                          indent + "    continue",
+                      ]
+                      break
+              else:
+                  raise RuntimeError("Build Tools selection code not found")
+
+              path.write_text("\n".join(lines) + "\n")
+
+          print("Build Tools preview filter is ready.")
+          PY
 
       - name: Verify Android configuration
         run: |
-          grep -nE '^(requirements|p4a.branch|android.api|android.minapi|android.archs)' buildozer.spec
+          grep -nE '^(requirements|p4a.branch|android.api|android.minapi|android.archs|android.accept_sdk_license)' buildozer.spec
           grep -q '^p4a.branch = master$' buildozer.spec
           grep -q '^android.archs = arm64-v8a,armeabi-v7a$' buildozer.spec
 
