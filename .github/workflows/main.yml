@@ -1,7 +1,10 @@
-name: Build Cricket Scorer V11 APK
+name: Build Cricket Scorer APK
 
 on:
   workflow_dispatch:
+
+env:
+  PYTHONFORANDROID_PREREQUISITES_INSTALL_INTERACTIVE: "0"
 
 jobs:
   build:
@@ -25,8 +28,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            python3-pip git zip unzip build-essential autoconf libtool pkg-config \
-            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+            python3-pip git zip unzip build-essential autoconf automake \
+            libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev \
+            libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
 
       - name: Install Buildozer
         run: |
@@ -37,8 +41,13 @@ jobs:
       - name: Verify Android build configuration
         run: |
           echo "---- Buildozer settings ----"
-          grep -nE '^(requirements|p4a.branch|android.minapi|android.archs)' buildozer.spec
-          grep -q '^p4a.branch = develop$' buildozer.spec
+          grep -nE '^(requirements|p4a.branch|android.api|android.minapi|android.archs|android.accept_sdk_license)' buildozer.spec
+          grep -q '^p4a.branch = master$' buildozer.spec
+          grep -q '^android.archs = arm64-v8a,armeabi-v7a$' buildozer.spec
+
+      - name: Clean old Android build cache
+        run: |
+          rm -rf .buildozer bin
 
       - name: Build APK
         run: |
@@ -47,11 +56,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Cricket-Scorer-V11-APK
+          name: Cricket-Scorer-APK
           path: bin/*.apk
           if-no-files-found: error
-          
-      - name: Install Android SDK Build Tools
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platform-tools" "platforms;android-35"
