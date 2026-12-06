@@ -73,7 +73,7 @@ jobs:
       - name: Verify Android configuration
         run: |
           grep -nE '^(requirements|p4a.branch|android.api|android.minapi|android.archs|android.accept_sdk_license)' buildozer.spec
-          grep -q '^p4a.branch = master$' buildozer.spec
+          grep -q '^p4a.branch = develop$' buildozer.spec
           grep -q '^android.archs = arm64-v8a,armeabi-v7a$' buildozer.spec
 
       - name: Clean old build files
